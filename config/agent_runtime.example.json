@@ -5,5 +5,28 @@
     "enabled": false,
     "model": "gpt-5-mini",
     "max_turns": 2
+  },
+  "huggingface": {
+    "enabled": false,
+    "model": "",
+    "device": "auto",
+    "allow_downloads": false,
+    "trust_remote_code": false,
+    "max_new_tokens": 512,
+    "do_sample": false
+  },
+  "frameworks": {
+    "smolagents": {
+      "enabled": false
+    },
+    "pydanticai": {
+      "enabled": false
+    }
+  },
+  "litellm": {
+    "enabled": false,
+    "model": "ollama_chat/qwen2.5:1.5b",
+    "api_base": "http://localhost:11434",
+    "max_tokens": 512
   }
 }

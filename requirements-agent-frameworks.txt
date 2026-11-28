@@ -1,0 +1,3 @@
+﻿# Optional NEXUS agent frameworks
+smolagents>=1.13,<2
+pydantic-ai-slim[openai]>=0.2,<2

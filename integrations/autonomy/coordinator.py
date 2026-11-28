@@ -27,7 +27,7 @@ class AutonomousCoordinator:
     def _audit(self, event):
         record = {"timestamp": datetime.now(timezone.utc).isoformat(), **event}
         with self.audit_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\\n")
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
     async def _call(self, fn, *args, **kwargs):
         value = fn(*args, **kwargs)
@@ -77,7 +77,11 @@ class AutonomousCoordinator:
 
             tool = action.get("tool")
             args = action.get("arguments", {})
-            if tool not in safe_tools or not isinstance(args, dict):
+            if (
+                not isinstance(tool, str)
+                or tool not in safe_tools
+                or not isinstance(args, dict)
+            ):
                 continue
             if not self.agent._tool_allowed(tool):
                 continue
@@ -179,6 +183,147 @@ class AutonomousCoordinator:
             },
         }
 
+    async def _plan_actions(self, task):
+        """Prefer DSPy, with the existing NEXUS model as a fallback."""
+        import importlib
+
+        module = importlib.import_module("core.agent")
+        safe_tools = set(getattr(module, "AUTONOMOUS_SAFE_TOOLS", ()))
+        available = set(module.get_available_tools())
+
+        # DSPy is an optional enhancement, never a requirement for autonomy.
+        try:
+            plan = await self._call(self.agent.dspy_plan, task)
+            if isinstance(plan, dict) and isinstance(plan.get("actions"), list):
+                permitted = safe_tools & available
+                actions = []
+                rejected = 0
+                proposed_actions = plan["actions"]
+
+                for action in proposed_actions[:3]:
+                    if not isinstance(action, dict):
+                        rejected += 1
+                        continue
+                    tool = action.get("tool")
+                    arguments = action.get("arguments", {})
+                    if (
+                        not isinstance(tool, str)
+                        or tool not in permitted
+                        or not self.agent._tool_allowed(tool)
+                        or not isinstance(arguments, dict)
+                    ):
+                        rejected += 1
+                        continue
+                    actions.append({"tool": tool, "arguments": arguments})
+
+                rejected += max(0, len(proposed_actions) - 3)
+                return {
+                    **plan,
+                    "actions": actions,
+                    "rejected_proposals": rejected,
+                    "planner": plan.get("planner", "dspy"),
+                    "execution_mode": "permission_controlled_autonomy",
+                }
+        except Exception as exc:
+            log.warning("DSPy planning unavailable; using standard planner: %s", exc)
+
+        permitted = sorted(
+            tool for tool in safe_tools & available
+            if self.agent._tool_allowed(tool)
+        )
+
+        if not permitted:
+            return {
+                "reasoning": "No permitted autonomous tools are available.",
+                "actions": [],
+                "rejected_proposals": 0,
+                "execution_mode": "permission_controlled_autonomy",
+                "planner": "standard_model"
+            }
+
+        prompt = f"""You are the NEXUS AI autonomous task planner.
+
+User task:
+{task}
+
+Available tools:
+{json.dumps(permitted)}
+
+Rules:
+- Return JSON only.
+- Use no more than 3 actions.
+- Select only tools from the available list.
+- Each action must contain a tool and an arguments object.
+- Never propose publishing, trading, mining, deleting files,
+  changing accounts, accessing credentials, or other consequential actions.
+- Do not invent tool names or arguments.
+- Return an empty actions list if no tool is needed.
+
+Required format:
+{{"actions":[{{"tool":"tool_name","arguments":{{}}}}]}}
+"""
+
+        response = await self._call(
+            self.agent.generate_response,
+            [{"role": "user", "content": prompt}]
+        )
+
+        if not isinstance(response, str):
+            raise RuntimeError("Standard planner returned a non-text response.")
+
+        cleaned = response.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[-1]
+            if cleaned.endswith("```"):
+                cleaned = cleaned[:-3].strip()
+
+        try:
+            proposed = json.loads(cleaned)
+        except (ValueError, TypeError):
+            raise RuntimeError("Standard planner returned invalid JSON.")
+
+        if not isinstance(proposed, dict):
+            raise RuntimeError("Standard planner returned an invalid plan object.")
+
+        raw_actions = proposed.get("actions", [])
+        if not isinstance(raw_actions, list):
+            raise RuntimeError("Planner actions must be a list.")
+
+        actions = []
+        rejected = 0
+
+        for action in raw_actions[:3]:
+            if not isinstance(action, dict):
+                rejected += 1
+                continue
+
+            tool = action.get("tool")
+            arguments = action.get("arguments", {})
+
+            if (
+                not isinstance(tool, str)
+                or tool not in safe_tools
+                or tool not in available
+                or not self.agent._tool_allowed(tool)
+                or not isinstance(arguments, dict)
+            ):
+                rejected += 1
+                continue
+
+            actions.append({"tool": tool, "arguments": arguments})
+
+        rejected += max(0, len(raw_actions) - 3)
+
+        return {
+            "reasoning": "Plan generated using the configured NEXUS model.",
+            "actions": actions,
+            "rejected_proposals": rejected,
+            "requires_approval": False,
+            "execution_mode": "permission_controlled_autonomy",
+            "planner": "standard_model",
+            "executed": False
+        }
+
     async def run_cycle(self, task, executor=None):
         if self._running:
             raise RuntimeError("An autonomous cycle is already running.")
@@ -210,10 +355,11 @@ class AutonomousCoordinator:
             self._check_stop()
             result["reasoning_available"] = reasoning is not None
 
-            plan = await self._call(self.agent.dspy_plan, task)
+            plan = await self._plan_actions(task)
             self._check_stop()
             if not isinstance(plan, dict):
-                raise RuntimeError("DSPy returned an invalid plan.")
+                raise RuntimeError("No valid autonomous plan was produced.")
+            result["planner"] = plan.get("planner", "dspy")
 
             actions = plan.get("actions", [])
             if not isinstance(actions, list) or len(actions) > 3:

@@ -43,7 +43,10 @@ class ExperienceStore:
                     return record
         return None
 
-    def curate(self, record, approved=False, autonomous=False):
+    def curate(
+        self, record, approved=False, autonomous=False,
+        verified_cycle_id=None
+    ):
         if approved is not True and autonomous is not True:
             raise PermissionError("Experience curation is not authorized.")
 
@@ -61,6 +64,19 @@ class ExperienceStore:
             safe["curation_method"] = "human_approved"
 
         elif autonomous is True:
+            # Autonomous curation must refer to the exact persisted experience.
+            if not isinstance(verified_cycle_id, str) or not verified_cycle_id:
+                raise PermissionError(
+                    "Autonomous curation requires a persisted verified cycle."
+                )
+            persisted = self.find_latest(verified_cycle_id)
+            if not isinstance(persisted, dict) or persisted != record:
+                raise PermissionError(
+                    "Experience does not match the persisted cycle record."
+                )
+            if provenance.get("cycle_id") != verified_cycle_id:
+                raise PermissionError("Experience cycle provenance does not match.")
+
             # Machine verification is deliberately distinct from human approval.
             if safe.get("approved") is True:
                 raise ValueError("Autonomous curation cannot alter approval provenance.")

@@ -1,4 +1,4 @@
-﻿# OpenMausBot MCP Integration
+# OpenMausBot MCP Integration
 
 ## Purpose
 Connect NEXUS AI to compatible OpenMausBot MCP servers.
@@ -8,6 +8,16 @@ Connect NEXUS AI to compatible OpenMausBot MCP servers.
 - Inspect tool descriptions and input schemas.
 - Execute approved MCP tools.
 - Support STDIO and HTTP transports.
+
+## NEXUS Tool Interface
+- `openmausbot_catalogue` ? discover structured capability metadata; discovery does not authorize execution.
+- `openmausbot_list_tools`: discover tools exposed by the configured OpenMausBot MCP server.
+- `openmausbot_call_tool`: invoke an explicitly allowlisted tool after human approval.
+- The server must be configured under `mcpServers.openmausbot`.
+- The server must be enabled before either operation can connect.
+- `allowed_tools` must explicitly contain the requested tool name.
+- `require_approval` must remain true.
+- MCP tools are not autonomous-safe by default.
 
 ## Workflow
 1. Load the configured MCP server.

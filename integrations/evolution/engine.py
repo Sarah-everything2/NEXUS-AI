@@ -48,7 +48,10 @@ class EvolutionEngine:
             task, outcome, approved=bool(approved), provenance=provenance
         )
 
-    def curate_experience(self, record, approved=False, autonomous=False):
+    def curate_experience(
+        self, record, approved=False, autonomous=False,
+        verified_cycle_id=None
+    ):
         policy = self._policy()
 
         if approved is True:
@@ -58,7 +61,10 @@ class EvolutionEngine:
             autonomy = policy.get("autonomy", {})
             if autonomy.get("automatic_verified_curation") is not True:
                 raise PermissionError("Automatic verified curation is disabled.")
-            return self.experiences.curate(record, autonomous=True)
+            return self.experiences.curate(
+                record, autonomous=True,
+                verified_cycle_id=verified_cycle_id
+            )
 
         raise PermissionError("Experience curation is not authorized.")
 
@@ -72,7 +78,9 @@ class EvolutionEngine:
         if not isinstance(record, dict):
             return {"curated": False, "reason": "experience_record_not_found"}
 
-        result = self.curate_experience(record, autonomous=True)
+        result = self.curate_experience(
+            record, autonomous=True, verified_cycle_id=cycle_id
+        )
         return result
 
     def register_candidate(self, candidate_id, metadata):
@@ -206,6 +214,60 @@ class EvolutionEngine:
             stop_check=stop_check,
             example_adapter=adapter,
         )
+
+
+    def register_adapter_candidate(
+        self, candidate_id, metadata, baseline_predictor,
+        candidate_predictor, metric
+    ):
+        """Register and independently evaluate an external model adapter."""
+        if not isinstance(metadata, dict):
+            raise TypeError("Adapter metadata must be a dictionary.")
+        if not all(callable(item) for item in (
+            baseline_predictor, candidate_predictor, metric
+        )):
+            raise TypeError("Baseline, candidate and metric must be callable.")
+
+        candidate_metadata = {
+            **metadata,
+            "candidate_type": "peft_adapter",
+            "production_promotion": False,
+            "requires_evaluation": True,
+        }
+        registration = self.registry.register_candidate(
+            str(candidate_id), candidate_metadata
+        )
+
+        try:
+            report = self.evaluate_candidate(
+                str(candidate_id), baseline_predictor,
+                candidate_predictor, metric
+            )
+        except Exception as exc:
+            return {
+                "registry": registration,
+                "evaluation_passed": False,
+                "evaluation_error": str(exc)[:500],
+                "candidate_eligible_for_review": False,
+                "production_model_changed": False,
+            }
+
+        evaluation_registry = self.registry.record_evaluation(
+            str(candidate_id), report
+        )
+        passed = report.get("passed") is True
+        integrity = report.get("evaluation_integrity", {})
+
+        return {
+            "registry": registration,
+            "evaluation": report,
+            "evaluation_registry": evaluation_registry,
+            "evaluation_passed": passed,
+            "candidate_eligible_for_review": (
+                passed and integrity.get("training_overlap_checked") is True
+            ),
+            "production_model_changed": False,
+        }
 
     def promote_candidate(self, candidate_id, human_approval=False, evaluation_passed=False):
         raise PermissionError("Production model replacement is disabled by autonomy policy.")

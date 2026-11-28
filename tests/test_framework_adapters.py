@@ -1,0 +1,60 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from integrations.agents import AgentRuntime
+from integrations.agents.framework_adapters import _invoke, run_framework
+
+
+class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_frameworks_are_disabled_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = AgentRuntime(Path(folder) / "missing.json", environ={})
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                await runtime.run_framework("smolagents", object(), "task", object())
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                await runtime.run_framework("pydanticai", object(), "task", object())
+
+    async def test_unknown_framework_is_rejected(self):
+        with self.assertRaises(ValueError):
+            await run_framework("unknown", object(), "task", object())
+
+    async def test_tool_outside_allowlist_is_rejected(self):
+        agent = type("FakeAgent", (), {
+            "_tool_allowed": lambda self, name: True,
+            "use_tool": AsyncMock(return_value="should-not-run"),
+        })()
+        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
+             patch("core.agent.get_available_tools", return_value=["read_file"]):
+            with self.assertRaises(PermissionError):
+                await _invoke(agent, "delete_file", {})
+        agent.use_tool.assert_not_awaited()
+
+    async def test_permitted_tool_uses_existing_nexus_executor(self):
+        agent = type("FakeAgent", (), {
+            "_tool_allowed": lambda self, name: name == "read_file",
+            "use_tool": AsyncMock(return_value="contents"),
+        })()
+        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
+             patch("core.agent.get_available_tools", return_value=["read_file"]):
+            result = await _invoke(agent, "read_file", {"path": "README.md"})
+        self.assertEqual(result, "contents")
+        agent.use_tool.assert_awaited_once_with(
+            "read_file", _autonomous=True, path="README.md"
+        )
+
+    async def test_role_denial_blocks_tool(self):
+        agent = type("FakeAgent", (), {
+            "_tool_allowed": lambda self, name: False,
+            "use_tool": AsyncMock(return_value="should-not-run"),
+        })()
+        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
+             patch("core.agent.get_available_tools", return_value=["read_file"]):
+            with self.assertRaises(PermissionError):
+                await _invoke(agent, "read_file", {})
+        agent.use_tool.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

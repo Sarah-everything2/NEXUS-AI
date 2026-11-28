@@ -1,0 +1,28 @@
+{
+  "enabled": false,
+  "frameworks": {
+    "peft": true,
+    "trl": true,
+    "mlflow": true
+  },
+  "lora": {
+    "rank": 8,
+    "alpha": 16,
+    "dropout": 0.05
+  },
+  "data_policy": {
+    "require_explicit_approval": true,
+    "require_trusted_source": true,
+    "require_provenance": true,
+    "exclude_detected_secrets": true
+  },
+  "evaluation": {
+    "automatic_production_promotion": false,
+    "human_approval_required_for_promotion": true,
+    "required_before_candidate_eligibility": true
+  },
+  "resource_limits": {
+    "max_training_jobs": 1,
+    "max_sequence_length": 512
+  }
+}

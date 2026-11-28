@@ -82,7 +82,11 @@ def approve_tool_call(tool_name, arguments):
             return True
 
     # All other operations require explicit approval.
-    print("Arguments:", arguments)
+    # Never expose argument values: they may contain credentials or private data.
+    if isinstance(arguments, dict):
+        print("Argument names:", ", ".join(sorted(str(k) for k in arguments)))
+    else:
+        print("Arguments: [redacted]")
 
     return _confirm_interactively(
         "Allow this action? Type YES to confirm: ",

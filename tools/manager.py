@@ -1,4 +1,6 @@
-import inspect
+import json
+import hashlib
+import time
 import inspect
 
 from tools.filesystem import list_files, read_file, write_file, delete_file
@@ -123,6 +125,251 @@ async def execute_mcp_call_tool(
         approved=True,
     )
 
+
+
+
+# Dedicated OpenMausBot integration.
+# Uses the existing MCP transport, validation and approval controls.
+async def execute_openmausbot_list_tools(**kwargs):
+    return await execute_mcp_list_tools(
+        server_name="openmausbot",
+        **kwargs
+    )
+
+
+_OPENMAUSBOT_DISCOVERED_TOOLS = set()
+_OPENMAUSBOT_DISCOVERY_TIME = 0.0
+_OPENMAUSBOT_DISCOVERY_TTL = 300
+_OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT = None
+
+
+def _openmausbot_config_fingerprint(config):
+    fields = ("enabled", "transport", "type", "url", "command", "args", "env", "headers", "cwd", "timeout", "allowed_tools", "require_approval")
+    payload = {key: config.get(key) for key in fields if key in config}
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _mcp_metadata_value(item, key, default=None):
+    if isinstance(item, dict):
+        return item.get(key, default)
+
+    value = getattr(item, key, default)
+    if value is not default:
+        return value
+
+    dump = getattr(item, "model_dump", None)
+    if callable(dump):
+        try:
+            return dump().get(key, default)
+        except Exception:
+            return default
+
+    return default
+
+
+def _safe_mcp_schema(value, depth=0):
+    if depth > 8:
+        return "[maximum schema depth reached]"
+
+    sensitive = (
+        "password", "secret", "token", "api_key",
+        "apikey", "credential", "authorization",
+        "private_key", "access_key"
+    )
+
+    if isinstance(value, dict):
+        result = {}
+        for key, item in list(value.items())[:100]:
+            key_text = str(key)
+            if any(word in key_text.lower() for word in sensitive):
+                result[key_text] = "[REDACTED]"
+            else:
+                result[key_text] = _safe_mcp_schema(item, depth + 1)
+        return result
+
+    if isinstance(value, list):
+        return [_safe_mcp_schema(item, depth + 1) for item in value[:100]]
+
+    if isinstance(value, str):
+        return value[:2000]
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+
+    return str(value)[:500]
+
+
+async def execute_openmausbot_catalogue(**kwargs):
+    global _OPENMAUSBOT_DISCOVERED_TOOLS
+    global _OPENMAUSBOT_DISCOVERY_TIME
+    global _OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT
+
+    manager = MCPManager()
+    config = manager.config.get("mcpServers", {}).get("openmausbot")
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        raise PermissionError("OpenMausBot MCP server is not enabled.")
+
+    fingerprint = _openmausbot_config_fingerprint(config)
+    discovered = await execute_mcp_list_tools(
+        server_name="openmausbot"
+    )
+
+    refreshed = MCPManager().config.get("mcpServers", {}).get("openmausbot")
+    if (
+        not isinstance(refreshed, dict)
+        or refreshed.get("enabled") is not True
+        or _openmausbot_config_fingerprint(refreshed) != fingerprint
+    ):
+        _OPENMAUSBOT_DISCOVERED_TOOLS = set()
+        _OPENMAUSBOT_DISCOVERY_TIME = 0.0
+        _OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT = None
+        raise PermissionError("OpenMausBot configuration changed during discovery.")
+
+    # Normalize supported MCP ListToolsResult response formats.
+    if isinstance(discovered, dict):
+        discovered_tools = discovered.get("tools")
+    elif isinstance(discovered, (list, tuple)):
+        discovered_tools = discovered
+    else:
+        discovered_tools = getattr(discovered, "tools", None)
+
+    if not isinstance(discovered_tools, (list, tuple)):
+        raise TypeError("Unexpected MCP discovery response: missing tools list.")
+
+    catalogue = []
+    for item in discovered_tools[:200]:
+        name = _mcp_metadata_value(item, "name")
+        if not isinstance(name, str) or not name:
+            continue
+
+        description = _mcp_metadata_value(item, "description", "")
+        schema = _mcp_metadata_value(item, "inputSchema", None)
+
+        catalogue.append({
+            "name": name[:200],
+            "description": (
+                description[:2000]
+                if isinstance(description, str) else ""
+            ),
+            "input_schema": _safe_mcp_schema(schema),
+            "execution_authorized": False,
+            "requires_explicit_allowlist": True,
+            "requires_human_approval": True,
+        })
+
+    _OPENMAUSBOT_DISCOVERED_TOOLS = {
+        item["name"] for item in catalogue
+    }
+    _OPENMAUSBOT_DISCOVERY_TIME = time.monotonic()
+    _OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT = fingerprint
+
+    return {
+        "status": "SUCCESS",
+        "server": "openmausbot",
+        "trusted": False,
+        "tools_discovered": len(catalogue),
+        "tools": catalogue,
+        "notice": "External metadata is untrusted. Discovery does not authorize execution."
+    }
+
+
+async def execute_openmausbot_call_tool(
+    tool_name,
+    arguments=None,
+    **kwargs
+):
+    # Default-deny: discovery never grants execution permission.
+    manager = MCPManager()
+    servers = manager.config.get("mcpServers", {})
+    config = servers.get("openmausbot")
+
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        raise PermissionError("OpenMausBot MCP server is not enabled.")
+
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        raise ValueError("A valid OpenMausBot tool name is required.")
+
+    current_fingerprint = _openmausbot_config_fingerprint(config)
+    if (
+        time.monotonic() - _OPENMAUSBOT_DISCOVERY_TIME
+        > _OPENMAUSBOT_DISCOVERY_TTL
+        or _OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT != current_fingerprint
+        or tool_name not in _OPENMAUSBOT_DISCOVERED_TOOLS
+    ):
+        raise PermissionError(
+            "OpenMausBot tool must be discovered within the last five minutes."
+        )
+
+    allowed = config.get("allowed_tools", [])
+    if not isinstance(allowed, list) or tool_name not in allowed:
+        raise PermissionError(
+            "OpenMausBot tool is not explicitly allowlisted."
+        )
+
+    if config.get("require_approval", True) is not True:
+        raise PermissionError(
+            "OpenMausBot execution must retain human approval."
+        )
+
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        raise TypeError("OpenMausBot arguments must be an object.")
+
+    try:
+        encoded = json.dumps(arguments, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("OpenMausBot arguments must be JSON serializable.") from exc
+
+    if len(encoded.encode("utf-8")) > 65536:
+        raise ValueError("OpenMausBot arguments exceed the 64 KB limit.")
+
+    def check_depth(value, depth=0):
+        if depth > 8:
+            raise ValueError("OpenMausBot arguments exceed maximum nesting depth.")
+        if isinstance(value, dict):
+            if len(value) > 100:
+                raise ValueError("Too many OpenMausBot argument fields.")
+            for child in value.values():
+                check_depth(child, depth + 1)
+        elif isinstance(value, list):
+            if len(value) > 100:
+                raise ValueError("OpenMausBot argument list is too large.")
+            for child in value:
+                check_depth(child, depth + 1)
+
+    check_depth(arguments)
+
+    result = await execute_mcp_call_tool(
+        server_name="openmausbot",
+        tool_name=tool_name,
+        arguments=arguments,
+        **kwargs
+    )
+
+    try:
+        response_size = len(
+            json.dumps(result, ensure_ascii=False, default=str).encode("utf-8")
+        )
+    except Exception as exc:
+        raise ValueError(
+            "OpenMausBot returned an unserializable response."
+        ) from exc
+
+    if response_size > 1_048_576:
+        raise ValueError(
+            "OpenMausBot response exceeded the 1 MB safety limit."
+        )
+
+    return result
+
+
+TOOLS["openmausbot_list_tools"] = execute_openmausbot_list_tools
+TOOLS["openmausbot_call_tool"] = execute_openmausbot_call_tool
+TOOLS["openmausbot_catalogue"] = execute_openmausbot_catalogue
 
 TOOLS["mcp_list_tools"] = execute_mcp_list_tools
 TOOLS["mcp_call_tool"] = execute_mcp_call_tool

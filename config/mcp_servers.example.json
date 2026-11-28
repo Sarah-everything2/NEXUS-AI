@@ -1,0 +1,12 @@
+{
+    "mcpServers": {
+        "openmausbot": {
+            "enabled": false,
+            "command": "REPLACE_WITH_OPENMAUSBOT_MCP_SERVER_COMMAND",
+            "args": [],
+            "env": {},
+            "allowed_tools": [],
+            "require_approval": true
+        }
+    }
+}

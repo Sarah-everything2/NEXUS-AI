@@ -1,0 +1,1 @@
+# Optional Hugging Face inference dependencies.\ntransformers>=4.45,<6\ntorch>=2.4\nhuggingface_hub>=0.26\n
