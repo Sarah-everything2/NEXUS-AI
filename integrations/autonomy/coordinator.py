@@ -39,10 +39,9 @@ class AutonomousCoordinator:
         return True
 
     async def _execute_existing_tools(self, actions):
-        import importlib
+        from core.tool_governance import AUTONOMOUS_SAFE_TOOLS
 
-        module = importlib.import_module("core.agent")
-        safe_tools = set(getattr(module, "AUTONOMOUS_SAFE_TOOLS", ()))
+        safe_tools = set(AUTONOMOUS_SAFE_TOOLS)
 
         # Retry only operations that are explicitly safe to repeat.
         retry_safe_tools = {

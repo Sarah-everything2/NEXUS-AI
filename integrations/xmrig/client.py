@@ -92,42 +92,146 @@ def _same_executable(actual):
     )
 
 
+def _discover_untracked_xmrig():
+    """Discover XMRig without treating an external process as owned."""
+    from integrations.mining.process_lock import (
+        _discover_known_miner_processes,
+    )
+
+    discovery, processes, reason = _discover_known_miner_processes()
+
+    if discovery == "UNKNOWN":
+        return "UNKNOWN", None, reason or "Miner discovery is inconclusive."
+
+    if discovery not in {"RUNNING", "STOPPED"} or not isinstance(processes, list):
+        return "UNKNOWN", None, "Miner discovery returned an invalid result."
+
+    matches = []
+    for item in processes:
+        if not isinstance(item, dict):
+            return "UNKNOWN", None, "Miner discovery returned a malformed record."
+
+        if item.get("engine") != "xmrig":
+            continue
+
+        pid = item.get("pid")
+        executable = item.get("executable")
+
+        if (
+            isinstance(pid, bool)
+            or not isinstance(pid, int)
+            or pid <= 0
+            or not isinstance(executable, str)
+            or not executable.strip()
+        ):
+            return "UNKNOWN", None, "Discovered XMRig identity is incomplete."
+
+        matches.append({"pid": pid, "executable": executable})
+
+    if matches:
+        return "RUNNING", matches[0], None
+
+    return "STOPPED", None, None
+
+
 def status():
-    if not STATE.exists():
-        return {
-            "status": "STOPPED",
-            "pid": None,
-            "executable": str(EXE),
-            "runtime_configured": RUNTIME_CONFIG.is_file(),
-            "log": str(LOG),
-        }
+    state_exists = STATE.exists()
+    state = None
 
-    try:
-        state = json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        state = None
+    if state_exists:
+        try:
+            state = json.loads(STATE.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            state = None
 
-    if not isinstance(state, dict) or not _valid_saved_pid(state.get("pid")):
-        process_status, pid = "UNKNOWN", None
-    else:
+        if not isinstance(state, dict) or not _valid_saved_pid(state.get("pid")):
+            return {
+                "status": "UNKNOWN",
+                "pid": None,
+                "executable": str(EXE),
+                "runtime_configured": RUNTIME_CONFIG.is_file(),
+                "log": str(LOG),
+                "reason": "Miner state file is unreadable or contains an invalid PID.",
+            }
+
         pid = state["pid"]
         process_status, actual = _inspect_process(pid)
 
-        if process_status == "RUNNING" and not _same_executable(actual):
-            process_status = "UNKNOWN"
-        elif process_status == "EXITED":
-            process_status = "STOPPED"
+        if process_status == "RUNNING":
+            if not _same_executable(actual):
+                return {
+                    "status": "UNKNOWN",
+                    "pid": None,
+                    "executable": str(EXE),
+                    "runtime_configured": RUNTIME_CONFIG.is_file(),
+                    "log": str(LOG),
+                    "reason": "Saved PID does not belong to the configured XMRig executable.",
+                }
 
-        if process_status != "RUNNING":
-            pid = None
+            return {
+                "status": "RUNNING",
+                "pid": pid,
+                "executable": str(EXE),
+                "runtime_configured": RUNTIME_CONFIG.is_file(),
+                "log": str(LOG),
+                "tracked": True,
+            }
 
-    return {
+        if process_status == "UNKNOWN":
+            return {
+                "status": "UNKNOWN",
+                "pid": None,
+                "executable": str(EXE),
+                "runtime_configured": RUNTIME_CONFIG.is_file(),
+                "log": str(LOG),
+                "reason": "Saved process ownership or liveness could not be verified.",
+            }
+
+        if process_status != "EXITED":
+            return {
+                "status": "UNKNOWN",
+                "pid": None,
+                "executable": str(EXE),
+                "runtime_configured": RUNTIME_CONFIG.is_file(),
+                "log": str(LOG),
+                "reason": "Saved process state is inconclusive.",
+            }
+
+    discovered, process, reason = _discover_untracked_xmrig()
+
+    if discovered == "UNKNOWN":
+        process_status = "UNKNOWN"
+        pid = None
+        actual_executable = str(EXE)
+    elif discovered == "RUNNING":
+        process_status = "RUNNING"
+        pid = process["pid"]
+        actual_executable = process["executable"]
+    else:
+        process_status = "STOPPED"
+        pid = None
+        actual_executable = str(EXE)
+
+    result = {
         "status": process_status,
         "pid": pid,
-        "executable": str(EXE),
+        "executable": actual_executable,
         "runtime_configured": RUNTIME_CONFIG.is_file(),
         "log": str(LOG),
+        "tracked": False,
     }
+
+    if reason:
+        result["reason"] = reason
+    elif process_status == "RUNNING":
+        result["reason"] = (
+            "XMRig was discovered outside NEXUS-AI process tracking; "
+            "it will not be stopped automatically."
+        )
+    elif process_status == "STOPPED":
+        result["reason"] = "No running XMRig process was discovered."
+
+    return result
 
 
 def health():
@@ -267,6 +371,11 @@ def _validate_profitability_decision(decision):
     if decision.get("status") != "RECOMMENDATION_READY":
         raise RuntimeError("Mining blocked: no profitable recommendation.")
 
+    if decision.get("execution_authorized") is not True:
+        raise RuntimeError(
+            "Mining blocked: central mining policy has not authorized execution."
+        )
+
     selected = decision.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("Mining blocked: selected coin is missing.")
@@ -281,9 +390,13 @@ def _validate_profitability_decision(decision):
     raw_time = decision.get("evaluated_at")
     raw_profit = selected.get(
         "estimated_net_profit_per_day",
-        selected.get("net_profit_per_day")
+        selected.get("net_profit_per_day", selected.get("net_profit"))
     )
-    if isinstance(raw_time, bool) or isinstance(raw_profit, bool):
+    if (
+        isinstance(raw_time, bool)
+        or isinstance(raw_profit, bool)
+        or not isinstance(raw_profit, (int, float))
+    ):
         raise RuntimeError("Mining blocked: invalid profitability decision.")
 
     try:
@@ -385,6 +498,12 @@ def _start_locked(profitability_decision=None):
     # Recheck the emergency stop immediately before process creation.
     if emergency_stop.exists():
         raise RuntimeError("Mining blocked: emergency stop became active.")
+
+    # Verify the exact executable immediately before process creation.
+    from integrations.mining.executable_verification import (
+        verify_miner_executable,
+    )
+    verify_miner_executable("xmrig", EXE)
 
     LOG.parent.mkdir(parents=True, exist_ok=True)
     log_handle = open(LOG, "a", encoding="utf-8")

@@ -567,3 +567,66 @@ TOOLS["signal_commander_memory"] = get_discovery_memory_insights
 TOOLS["signal_commander_insights"] = get_signal_commander_insights
 TOOLS["signal_commander_report_search"] = search_discovery_reports
 TOOLS["signal_commander_registry_audit"] = audit_central_tool_registry
+
+# NEXUS local-only ComfyUI video generation
+from integrations.media_generation import (
+    local_video_engine_status,
+    local_video_generate,
+    local_video_job_status,
+    local_video_list_jobs,
+)
+
+TOOLS.update({
+    "local_video_engine_status": local_video_engine_status,
+    "local_video_generate": local_video_generate,
+    "local_video_job_status": local_video_job_status,
+    "local_video_list_jobs": local_video_list_jobs,
+})
+
+# NEXUS local ComfyUI process controls
+from integrations.media_generation import (
+    comfyui_installation_status,
+    comfyui_launch,
+    comfyui_stop,
+    comfyui_open_ui,
+)
+
+TOOLS.update({
+    "comfyui_installation_status": comfyui_installation_status,
+    "comfyui_launch": comfyui_launch,
+    "comfyui_stop": comfyui_stop,
+    "comfyui_open_ui": comfyui_open_ui,
+})
+
+
+# NEXUS READ-ONLY WEB3 INTELLIGENCE TOOLS
+from integrations.web3.tools import (
+    web3_status,
+    web3_chain_health,
+    web3_token_market,
+    web3_chain_head,
+    web3_scan_evm_events,
+    web3_scan_solana_events,
+)
+
+TOOLS.update({
+    "web3_status": web3_status,
+    "web3_chain_health": web3_chain_health,
+    "web3_token_market": web3_token_market,
+    "web3_chain_head": web3_chain_head,
+    "web3_scan_evm_events": web3_scan_evm_events,
+    "web3_scan_solana_events": web3_scan_solana_events,
+})
+
+
+# NEXUS SHARED TRADING INTELLIGENCE (READ-ONLY ANALYSIS)
+from integrations.trading_intelligence.tools import (
+    trading_calculate_position_size,
+    trading_score_market_signal,
+    trading_analyze_wallet_event,
+)
+TOOLS.update({
+    "trading_calculate_position_size": trading_calculate_position_size,
+    "trading_score_market_signal": trading_score_market_signal,
+    "trading_analyze_wallet_event": trading_analyze_wallet_event,
+})

@@ -286,3 +286,301 @@ def test_external_recovery_blocks_when_policy_is_missing(tmp_path, monkeypatch):
     assert result["status"] == "RESTART_BLOCKED"
     assert "policy" in result["reason"].lower()
     assert external.read_json(adapter.state_path, {})["pid"] == 45678
+
+
+def test_coordination_blocks_untracked_miner_process(monkeypatch):
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(
+        process_lock,
+        "_discover_known_miner_processes",
+        lambda: ("RUNNING", [{
+            "engine": "xmrig",
+            "pid": 9876,
+            "executable": "C:/miners/xmrig.exe",
+        }], None),
+    )
+
+    with pytest.raises(RuntimeError, match="PID 9876"):
+        process_lock.ensure_no_other_miner_running("cpuminer-opt")
+
+
+def test_coordination_blocks_when_process_discovery_is_unknown(monkeypatch):
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(
+        process_lock,
+        "_discover_known_miner_processes",
+        lambda: ("UNKNOWN", [], "Access denied"),
+    )
+
+    with pytest.raises(RuntimeError, match="discovery is uncertain"):
+        process_lock.ensure_no_other_miner_running("xmrig")
+
+
+def test_coordination_allows_launch_only_after_empty_process_scan(monkeypatch):
+    from integrations.mining import process_lock
+    from integrations.mining import registry as registry_module
+
+    class FakeAdapter:
+        def status(self):
+            return {"status": "STOPPED"}
+
+    class FakeRegistry:
+        def get(self, name):
+            return FakeAdapter()
+
+    monkeypatch.setattr(
+        process_lock,
+        "_discover_known_miner_processes",
+        lambda: ("STOPPED", [], None),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "create_default_registry",
+        lambda: FakeRegistry(),
+    )
+
+    process_lock.ensure_no_other_miner_running("xmrig")
+
+
+def test_windows_cim_detects_untracked_miners(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+    monkeypatch.setattr(
+        process_lock.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([
+                {
+                    "pid": 2468,
+                    "name": "xmrig.exe",
+                    "executable": "D:/External/xmrig.exe",
+                },
+                {
+                    "pid": 1357,
+                    "name": "SRBMiner-MULTI.exe",
+                    "executable": "D:/External/SRBMiner-MULTI.exe",
+                },
+            ]),
+            stderr="",
+        ),
+    )
+
+    state, found, reason = process_lock._discover_windows_miner_processes()
+    assert state == "RUNNING"
+    assert {item["pid"] for item in found} == {2468, 1357}
+    assert reason is None
+
+
+def test_windows_cim_reports_empty_process_list(monkeypatch):
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+    monkeypatch.setattr(
+        process_lock.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout="[]", stderr=""
+        ),
+    )
+
+    assert process_lock._discover_windows_miner_processes() == ("STOPPED", [], None)
+
+
+def test_windows_cim_blocks_when_executable_path_is_missing(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+    monkeypatch.setattr(
+        process_lock.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "pid": 2468,
+                "name": "xmrig.exe",
+                "executable": None,
+            }]),
+            stderr="",
+        ),
+    )
+
+    state, found, reason = process_lock._discover_windows_miner_processes()
+    assert state == "UNKNOWN"
+    assert "path is inaccessible" in reason
+
+
+def test_windows_cim_blocks_when_query_fails(monkeypatch):
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+    monkeypatch.setattr(
+        process_lock.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=1, stdout="", stderr="Access denied"
+        ),
+    )
+
+    state, found, reason = process_lock._discover_windows_miner_processes()
+    assert state == "UNKNOWN"
+    assert "Access denied" in reason
+
+
+def _valid_external_decision(timestamp=1000.0, profit=1.0, authorized=True):
+    return {
+        "status": "RECOMMENDATION_READY",
+        "execution_authorized": authorized,
+        "evaluated_at": timestamp,
+        "selected": {
+            "coin": CONFIG["coin"],
+            "algorithm": CONFIG["algorithm"],
+            "estimated_net_profit_per_day": profit,
+        },
+    }
+
+
+def test_external_validator_accepts_selector_profit_field(monkeypatch):
+    from integrations.mining import external
+
+    monkeypatch.setattr(external.time, "time", lambda: 1000.0)
+    adapter = CpuMinerOptAdapter()
+
+    assert adapter._validate_decision(
+        _valid_external_decision(), CONFIG
+    ) is None
+
+
+@pytest.mark.parametrize("authorized", [False, None, 1])
+def test_external_validator_requires_explicit_authorization(
+    monkeypatch, authorized
+):
+    from integrations.mining import external
+
+    monkeypatch.setattr(external.time, "time", lambda: 1000.0)
+    adapter = CpuMinerOptAdapter()
+
+    decision = _valid_external_decision(authorized=authorized)
+    if authorized is None:
+        decision.pop("execution_authorized")
+
+    with pytest.raises(RuntimeError, match="authorized"):
+        adapter._validate_decision(decision, CONFIG)
+
+
+@pytest.mark.parametrize("timestamp", [879.0, 1001.0])
+def test_external_validator_rejects_stale_or_future_decision(
+    monkeypatch, timestamp
+):
+    from integrations.mining import external
+
+    monkeypatch.setattr(external.time, "time", lambda: 1000.0)
+    adapter = CpuMinerOptAdapter()
+
+    with pytest.raises(RuntimeError, match="stale or from the future"):
+        adapter._validate_decision(
+            _valid_external_decision(timestamp=timestamp), CONFIG
+        )
+
+
+@pytest.mark.parametrize("profit", [
+    True, float("nan"), float("inf"), 0, -1
+])
+def test_external_validator_rejects_invalid_profit(monkeypatch, profit):
+    from integrations.mining import external
+
+    monkeypatch.setattr(external.time, "time", lambda: 1000.0)
+    adapter = CpuMinerOptAdapter()
+
+    with pytest.raises(RuntimeError):
+        adapter._validate_decision(
+            _valid_external_decision(profit=profit), CONFIG
+        )
+
+
+@pytest.mark.parametrize("executable_name", [
+    "cpuminer.exe",
+    "cpuminer-avx.exe",
+    "cpuminer-avx2.exe",
+    "cpuminer-avx2-sha.exe",
+    "cpuminer-aes-sse42.exe",
+    "cpuminer-sse2.exe",
+])
+def test_windows_cim_detects_cpuminer_opt_variants(monkeypatch, executable_name):
+    import json
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+
+    def fake_run(args, **kwargs):
+        script = args[-1]
+        assert "Name LIKE 'cpuminer%.exe'" in script
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "pid": 3210,
+                "name": executable_name,
+                "executable": f"D:/External/{executable_name}",
+            }]),
+            stderr="",
+        )
+
+    monkeypatch.setattr(process_lock.subprocess, "run", fake_run)
+
+    state, found, reason = process_lock._discover_windows_miner_processes()
+
+    assert state == "RUNNING"
+    assert reason is None
+    assert len(found) == 1
+    assert found[0]["engine"] == "cpuminer-opt"
+    assert found[0]["pid"] == 3210
+
+
+def test_windows_cim_rejects_cpuminer_process_path_name_mismatch(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from integrations.mining import process_lock
+
+    monkeypatch.setattr(process_lock.shutil, "which", lambda name: "powershell.exe")
+    monkeypatch.setattr(
+        process_lock.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{
+                "pid": 3211,
+                "name": "cpuminer-avx2-sha.exe",
+                "executable": "D:/External/xmrig.exe",
+            }]),
+            stderr="",
+        ),
+    )
+
+    state, found, reason = process_lock._discover_windows_miner_processes()
+
+    assert state == "UNKNOWN"
+    assert "does not match process name" in reason
+
+
+@pytest.mark.parametrize("field,value", [
+    ("pool", "stratum+tcp://pool.example:3333\nmalicious"),
+    ("pool", " stratum+tcp://pool.example:3333"),
+    ("wallet", "wallet\n--unexpected-option"),
+    ("password", "x\r\n--unexpected-option"),
+])
+def test_external_config_rejects_control_characters(field, value):
+    config = dict(CONFIG)
+    config[field] = value
+
+    with pytest.raises(ValueError):
+        validate_config(config)

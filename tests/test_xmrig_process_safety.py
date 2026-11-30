@@ -88,3 +88,61 @@ def test_recovery_blocks_when_previous_process_is_unknown(tmp_path, monkeypatch)
 
     assert result["status"] == "RESTART_BLOCKED"
     assert state.exists()
+
+
+def _valid_xmrig_decision(now=1000.0, profit=1.0, authorized=True):
+    return {
+        "status": "RECOMMENDATION_READY",
+        "execution_authorized": authorized,
+        "evaluated_at": now,
+        "selected": {
+            "coin": "monero",
+            "algorithm": "rx/0",
+            "estimated_net_profit_per_day": profit,
+        },
+    }
+
+
+def test_xmrig_validator_requires_explicit_authorization(monkeypatch):
+    monkeypatch.setattr(client.time, "time", lambda: 1000.0)
+
+    for authorization in (False, None, 1):
+        decision = _valid_xmrig_decision(authorized=authorization)
+        if authorization is None:
+            decision.pop("execution_authorized")
+
+        with pytest.raises(RuntimeError, match="not authorized"):
+            client._validate_profitability_decision(decision)
+
+
+def test_xmrig_validator_accepts_selector_profit_field(monkeypatch):
+    monkeypatch.setattr(client.time, "time", lambda: 1000.0)
+
+    result = client._validate_profitability_decision(
+        _valid_xmrig_decision(profit=2.5)
+    )
+    assert result["estimated_net_profit_per_day"] == 2.5
+
+
+@pytest.mark.parametrize("profit", [
+    True, float("nan"), float("inf"), 0, -1
+])
+def test_xmrig_validator_rejects_invalid_profit(monkeypatch, profit):
+    monkeypatch.setattr(client.time, "time", lambda: 1000.0)
+
+    with pytest.raises(RuntimeError):
+        client._validate_profitability_decision(
+            _valid_xmrig_decision(profit=profit)
+        )
+
+
+@pytest.mark.parametrize("timestamp", [879.0, 1001.0])
+def test_xmrig_validator_rejects_stale_or_future_decision(
+    monkeypatch, timestamp
+):
+    monkeypatch.setattr(client.time, "time", lambda: 1000.0)
+
+    with pytest.raises(RuntimeError, match="stale"):
+        client._validate_profitability_decision(
+            _valid_xmrig_decision(now=timestamp)
+        )

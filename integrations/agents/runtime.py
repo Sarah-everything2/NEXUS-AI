@@ -35,6 +35,27 @@ class AgentRuntime:
             if isinstance(loaded.get("litellm"), dict):
                 self.config["litellm"].update(loaded["litellm"])
 
+        frameworks = self.config.get("frameworks", {})
+        if not isinstance(frameworks, dict):
+            raise ValueError("frameworks configuration must be an object.")
+        self.config["frameworks"] = frameworks
+
+        supported_frameworks = {"pydanticai", "smolagents"}
+        for name, options in frameworks.items():
+            if name not in supported_frameworks:
+                raise ValueError(f"Unsupported agent framework: {name}")
+            if not isinstance(options, dict):
+                raise ValueError(f"frameworks.{name} must be an object.")
+            if not isinstance(options.get("enabled", False), bool):
+                raise ValueError(f"frameworks.{name}.enabled must be true or false.")
+            if "model" in options and (
+                not isinstance(options["model"], str) or not options["model"].strip()
+            ):
+                raise ValueError(f"frameworks.{name}.model must be a non-empty string.")
+            if "api_base" in options and options["api_base"] is not None:
+                if not isinstance(options["api_base"], str) or not options["api_base"].strip():
+                    raise ValueError(f"frameworks.{name}.api_base must be a non-empty string or null.")
+
         if self.config["provider"] not in ("ollama", "openai", "huggingface", "litellm"):
             raise ValueError("Unsupported Agent Runtime provider.")
         litellm = self.config["litellm"]
@@ -62,13 +83,34 @@ class AgentRuntime:
         if not isinstance(turns, int) or isinstance(turns, bool) or not 1 <= turns <= 10:
             raise ValueError("max_turns must be between 1 and 10.")
 
-    async def run_framework(self, framework, nexus_agent, task, model):
-        """Explicitly run an enabled optional agent framework."""
+    async def run_framework(self, framework, nexus_agent, task, model=None):
+        """Run a supported optional framework under NEXUS governance."""
+        if not isinstance(framework, str) or framework not in {"pydanticai", "smolagents"}:
+            raise ValueError("Unsupported agent framework.")
+        if not isinstance(task, str) or not task.strip() or len(task) > 16384:
+            raise ValueError("Framework task must be a non-empty string of at most 16384 characters.")
+        if nexus_agent is None:
+            raise ValueError("A NEXUS agent instance is required.")
+
         settings = self.config.get("frameworks", {})
+        if not isinstance(settings, dict):
+            raise RuntimeError("Framework configuration is invalid.")
         framework_config = settings.get(framework, {})
-        if not isinstance(framework_config, dict) or framework_config.get("enabled") is not True:
+        if not isinstance(framework_config, dict):
+            raise RuntimeError(f"{framework} framework configuration is invalid.")
+        if framework_config.get("enabled") is not True:
             raise RuntimeError(f"{framework} framework is disabled.")
-        from .framework_adapters import run_framework
+
+        from .framework_adapters import build_framework_model, run_framework
+
+        if model is None:
+            model_config = dict(self.config.get("litellm", {}))
+            model_config.update({
+                key: value for key, value in framework_config.items()
+                if key in ("model", "api_base")
+            })
+            model = build_framework_model(framework, model_config)
+
         return await run_framework(framework, nexus_agent, task, model)
 
     async def generate(self, ollama_generate, messages):

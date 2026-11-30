@@ -14,24 +14,9 @@ from integrations.autonomy import AutonomousCoordinator
 from integrations.agents import AgentRuntime
 from integrations.youtube.upload import load_config
 
-# Read-only operations and bounded local processing only.
-# Publishing, trading, deletion, account changes and control operations are excluded.
-AUTONOMOUS_SAFE_TOOLS = frozenset({
-    "list_files", "read_file",
-    "web_research", "trend_discovery",
-    "signal_commander_discover", "signal_commander_dashboard",
-    "signal_commander_memory", "signal_commander_insights",
-    "signal_commander_report_search", "signal_commander_registry_audit",
-    "xmrig_status", "xmrig_health", "xmrig_logs", "xmrig_recovery_check",
-    "video_probe", "video_transcribe", "video_detect_highlights",
-    "video_extract_clip", "video_create_vertical_short",
-    "video_create_subtitles", "video_burn_subtitles",
-    "youtube_status", "youtube_channel",
-    "x_status", "x_account", "x_analytics",
-    "x_search_trends", "x_account_timeline",
-    "mt5_get_account", "mt5_get_price", "mt5_get_positions",
-    "mt5_get_history", "mt5_get_strategy_signal",
-})
+from core.tool_governance import AUTONOMOUS_SAFE_TOOLS
+
+
 class NexusAgent:
 
     STANDARD_USER_TOOLS = frozenset({
@@ -622,6 +607,14 @@ Respect all NEXUS AI safety rules.
         if not self._tool_allowed(tool_name):
             return "Action denied. This tool is not available to your account role."
 
+        # Central governance gate: applies before every special executor path.
+        if _autonomous:
+            from core.tool_governance import authorize_autonomous_tool
+
+            allowed, reason = authorize_autonomous_tool(self, tool_name)
+            if not allowed:
+                return f"Autonomous action blocked. {reason}"
+
         # GitHub and MCP executors enforce approval inside tools.manager.
         if tool_name.startswith("github_"):
             return await execute_tool(tool_name, **kwargs)
@@ -648,30 +641,10 @@ Respect all NEXUS AI safety rules.
             return await execute_tool(tool_name, **kwargs)
 
 
+        # Autonomous calls have already passed the shared CORE
+        # governance gate above. Non-autonomous calls retain approval.
         approved = False
-
-        # Policy-authorized autonomy applies ONLY to the existing
-        # explicitly allowlisted safe tools. Role checks above remain.
-        if _autonomous and tool_name in AUTONOMOUS_SAFE_TOOLS:
-            import json
-            from pathlib import Path
-
-            policy_path = Path(__file__).resolve().parents[1] / "config" / "autonomy_policy.json"
-            try:
-                policy = json.loads(policy_path.read_text(encoding="utf-8"))
-                autonomy = policy.get("autonomy", {})
-                safety = policy.get("safety", {})
-                approved = bool(
-                    autonomy.get("autonomous_task_execution", False)
-                    and safety.get("require_existing_tool_permissions", True)
-                    and not safety.get("automatic_dangerous_tool_execution", True)
-                    and self._tool_allowed(tool_name)
-                )
-            except Exception:
-                approved = False
-
-        # Preserve the existing approval manager for everything else.
-        if not approved:
+        if not _autonomous:
             approved = approve_tool_call(tool_name, kwargs)
 
         if not approved:

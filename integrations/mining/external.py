@@ -47,7 +47,13 @@ def validate_config(data):
         raise ValueError("Invalid mining algorithm identifier.")
 
     pool = data.get("pool")
-    if not isinstance(pool, str) or len(pool) > 512:
+    if (
+        not isinstance(pool, str)
+        or not pool
+        or len(pool) > 512
+        or any(character.isspace() or ord(character) < 32 or ord(character) == 127
+               for character in pool)
+    ):
         raise ValueError("Invalid pool address.")
 
     try:
@@ -63,11 +69,20 @@ def validate_config(data):
         raise ValueError("Pool must be a valid supported URL with a port.")
 
     wallet = data.get("wallet")
-    if not isinstance(wallet, str) or not wallet.strip() or len(wallet) > 512:
+    if (
+        not isinstance(wallet, str)
+        or not wallet.strip()
+        or len(wallet) > 512
+        or any(ord(character) < 32 or ord(character) == 127 for character in wallet)
+    ):
         raise ValueError("A valid wallet or pool username is required.")
 
     password = data.get("password", "x")
-    if not isinstance(password, str) or len(password) > 256:
+    if (
+        not isinstance(password, str)
+        or len(password) > 256
+        or any(ord(character) < 32 or ord(character) == 127 for character in password)
+    ):
         raise ValueError("Invalid pool password.")
 
     coin = data.get("coin")
@@ -105,12 +120,14 @@ class ExternalMinerAdapter(MinerAdapter):
         self.config_path = CONFIG_DIR / f"{self.engine}.json"
         self.state_path = STATE_DIR / f"{self.engine}.json"
         self.log_path = LOG_DIR / f"{self.engine}.log"
-        self.executable = Path(
+        configured_path = Path(
             os.environ.get(
                 self.executable_env,
                 str(ROOT / self.executable_default)
             )
-        ).expanduser().resolve()
+        ).expanduser()
+        # Make the path absolute without resolving symlinks or junctions.
+        self.executable = Path(os.path.abspath(os.fspath(configured_path)))
 
     @property
     def capabilities(self):
@@ -185,47 +202,118 @@ class ExternalMinerAdapter(MinerAdapter):
         status, process = self._inspect_process(pid)
         return process if status == "RUNNING" else None
 
+    def _discover_untracked_process(self):
+        """Find this engine without claiming ownership of discovered processes."""
+        from integrations.mining.process_lock import (
+            _discover_known_miner_processes,
+        )
+
+        discovery, processes, reason = _discover_known_miner_processes()
+
+        if discovery == "UNKNOWN":
+            return "UNKNOWN", None, reason or "Miner discovery is inconclusive."
+
+        if discovery not in {"RUNNING", "STOPPED"} or not isinstance(processes, list):
+            return "UNKNOWN", None, "Miner discovery returned an invalid result."
+
+        matches = []
+        for item in processes:
+            if not isinstance(item, dict):
+                return "UNKNOWN", None, "Miner discovery returned a malformed record."
+
+            if item.get("engine") != self.engine:
+                continue
+
+            pid = item.get("pid")
+            executable = item.get("executable")
+
+            if (
+                isinstance(pid, bool)
+                or not isinstance(pid, int)
+                or pid <= 0
+                or not isinstance(executable, str)
+                or not executable.strip()
+            ):
+                return "UNKNOWN", None, "Discovered miner identity is incomplete."
+
+            matches.append({
+                "pid": pid,
+                "executable": executable,
+            })
+
+        if matches:
+            return "RUNNING", matches[0], None
+
+        return "STOPPED", None, None
+
     def status(self):
-        if not self.state_path.exists():
-            return {"status": "STOPPED", "engine": self.engine}
+        state = read_json(self.state_path, None) if self.state_path.exists() else None
 
-        state = read_json(self.state_path, None)
-        if not isinstance(state, dict):
+        if self.state_path.exists():
+            if not isinstance(state, dict):
+                return {
+                    "status": "UNKNOWN",
+                    "engine": self.engine,
+                    "reason": "Miner state file is unreadable or malformed."
+                }
+
+            pid = state.get("pid")
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                return {
+                    "status": "UNKNOWN",
+                    "engine": self.engine,
+                    "reason": "Miner state contains an invalid PID."
+                }
+
+            ownership, process = self._inspect_process(pid)
+
+            if ownership == "RUNNING":
+                return {
+                    "status": "RUNNING",
+                    "engine": self.engine,
+                    "pid": process.pid,
+                    "executable": str(self.executable),
+                    "tracked": True,
+                }
+
+            if ownership == "UNKNOWN":
+                return {
+                    "status": "UNKNOWN",
+                    "engine": self.engine,
+                    "reason": "Process ownership or liveness could not be verified."
+                }
+
+            if ownership != "EXITED":
+                return {
+                    "status": "UNKNOWN",
+                    "engine": self.engine,
+                    "reason": "Saved process state is inconclusive."
+                }
+
+        discovered, process, reason = self._discover_untracked_process()
+
+        if discovered == "UNKNOWN":
             return {
                 "status": "UNKNOWN",
                 "engine": self.engine,
-                "reason": "Miner state file is unreadable or malformed."
+                "reason": reason,
             }
 
-        pid = state.get("pid")
-        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        if discovered == "RUNNING":
             return {
-                "status": "UNKNOWN",
+                "status": "RUNNING",
                 "engine": self.engine,
-                "reason": "Miner state contains an invalid PID."
-            }
-
-        ownership, process = self._inspect_process(pid)
-
-        if ownership == "EXITED":
-            return {
-                "status": "STOPPED",
-                "engine": self.engine,
-                "reason": "Process exit positively confirmed; recovery may be evaluated."
-            }
-
-        if ownership == "UNKNOWN":
-            return {
-                "status": "UNKNOWN",
-                "engine": self.engine,
-                "reason": "Process ownership or liveness could not be verified."
+                "pid": process["pid"],
+                "executable": process["executable"],
+                "tracked": False,
+                "reason": "Miner discovered outside NEXUS-AI process tracking; it will not be stopped automatically.",
             }
 
         return {
-            "status": "RUNNING",
+            "status": "STOPPED",
             "engine": self.engine,
-            "pid": process.pid,
-            "executable": str(self.executable),
+            "tracked": False,
+            "reason": "No running process for this engine was discovered.",
         }
 
     def health(self):
@@ -260,12 +348,12 @@ class ExternalMinerAdapter(MinerAdapter):
         except (KeyError, TypeError, ValueError, OverflowError):
             raise RuntimeError("Profitability decision timestamp is invalid.")
 
-        if not math.isfinite(age) or age < -60 or age > 120:
+        if not math.isfinite(age) or age < 0 or age > 120:
             raise RuntimeError("Profitability decision is stale or from the future.")
 
         net = selected.get(
-            "net_profit_per_day",
-            selected.get("net_profit")
+            "estimated_net_profit_per_day",
+            selected.get("net_profit_per_day", selected.get("net_profit"))
         )
         if isinstance(net, bool) or not isinstance(net, (int, float)):
             raise RuntimeError("Selected opportunity has no validated net profit.")
@@ -355,6 +443,11 @@ class ExternalMinerAdapter(MinerAdapter):
                 )
 
             self._safety_check()
+
+            # Verify the exact executable immediately before process creation.
+            from .executable_verification import verify_miner_executable
+            verify_miner_executable(self.engine, self.executable)
+
             command = self.build_command(config)
             process = subprocess.Popen(
                 command,

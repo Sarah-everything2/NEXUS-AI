@@ -8,7 +8,6 @@ fastapi
 fastmcp>=4.2.1
 google-api-python-client
 google-auth-oauthlib
-httpx
 keyring
 pydantic
 python-dotenv
@@ -21,3 +20,5 @@ yt-dlp
 dspy>=3.5,<4
 psutil>=5.9
 pytest>=8,<10
+httpx==0.28.1
+httpcore==1.0.9

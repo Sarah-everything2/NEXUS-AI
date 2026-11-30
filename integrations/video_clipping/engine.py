@@ -5,7 +5,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-OUTPUT_DIR = Path("workspace/video_clips")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+WORKSPACE_ROOT = (PROJECT_ROOT / "workspace").resolve()
+OUTPUT_DIR = WORKSPACE_ROOT / "video_clips"
 
 
 def _binary(name):
@@ -37,19 +39,31 @@ def _run(command, cwd=None):
     return result.stdout
 
 
+
+def _confined_path(value, root, description):
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    path = path.resolve()
+    root = Path(root).resolve()
+    if not path.is_relative_to(root):
+        raise PermissionError(f"{description} must remain inside {root}.")
+    return path
+
+
 def _input_file(video_path):
-    path = Path(video_path).expanduser().resolve()
+    path = _confined_path(video_path, WORKSPACE_ROOT, "Video input")
     if not path.is_file():
         raise FileNotFoundError(f"Video not found: {path}")
     return path
 
 
 def _output_file(output_path):
-    path = Path(output_path).expanduser().resolve()
-    if path.exists():
-        raise FileExistsError(f"Output already exists: {path}")
+    path = _confined_path(output_path, WORKSPACE_ROOT, "Video output")
     if path.suffix.lower() != ".mp4":
         raise ValueError("Output must use the .mp4 extension.")
+    if path.exists():
+        raise FileExistsError(f"Output already exists: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -82,7 +96,7 @@ def extract_clip(video_path, start_seconds, duration_seconds, output_path):
         raise ValueError("Cannot overwrite the original video.")
 
     _run([
-        _binary("ffmpeg"), "-hide_banner", "-y",
+        _binary("ffmpeg"), "-hide_banner", "-n",
         "-ss", str(start), "-i", str(source),
         "-t", str(duration),
         "-map", "0:v:0", "-map", "0:a?",
@@ -112,7 +126,7 @@ def create_vertical_short(video_path, start_seconds, duration_seconds, output_pa
     )
 
     _run([
-        _binary("ffmpeg"), "-hide_banner", "-y",
+        _binary("ffmpeg"), "-hide_banner", "-n",
         "-ss", str(start), "-i", str(source),
         "-t", str(duration),
         "-map", "0:v:0", "-map", "0:a?",
@@ -136,7 +150,7 @@ def create_subtitles(segments, output_path):
     if not isinstance(segments, list) or not segments:
         raise ValueError("A non-empty list of transcript segments is required.")
 
-    output = Path(output_path).expanduser().resolve()
+    output = _confined_path(output_path, WORKSPACE_ROOT, "Subtitle output")
     if output.suffix.lower() != ".srt":
         raise ValueError("Subtitle output must use the .srt extension.")
     if output.exists():
@@ -169,14 +183,15 @@ def create_subtitles(segments, output_path):
         previous_end = end
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("\n".join(entries), encoding="utf-8-sig")
+    with output.open("x", encoding="utf-8-sig", newline="") as handle:
+        handle.write("\n".join(entries))
     return {"created": True, "output": str(output), "segments": len(entries)}
 
 
 def burn_subtitles(video_path, subtitle_path, output_path):
     """Render SRT subtitles permanently into an MP4 video."""
     source = _input_file(video_path)
-    subtitles = Path(subtitle_path).expanduser().resolve()
+    subtitles = _confined_path(subtitle_path, WORKSPACE_ROOT, "Subtitle input")
 
     if not subtitles.is_file() or subtitles.suffix.lower() != ".srt":
         raise ValueError("A valid SRT subtitle file is required.")
@@ -293,9 +308,9 @@ def transcribe_video(
     """Transcribe video audio using FFmpeg Whisper on CPU."""
 
     source = _input_file(video_path)
-    model = Path(model_path).expanduser().resolve()
-    output = Path(output_path).expanduser().resolve()
-    root = Path.cwd().resolve()
+    model = _confined_path(model_path, PROJECT_ROOT, "Whisper model")
+    output = _confined_path(output_path, WORKSPACE_ROOT, "Transcript output")
+    root = PROJECT_ROOT
 
     if not model.is_file():
         raise FileNotFoundError(f"Whisper model not found: {model}")
@@ -349,8 +364,6 @@ def transcribe_video(
             "-f", "null", "NUL"
         ])
     except Exception:
-        if output.exists():
-            output.unlink()
         raise
 
     if not output.is_file():

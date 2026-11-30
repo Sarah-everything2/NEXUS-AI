@@ -58,8 +58,11 @@ async def research_webpage(request: ResearchRequest, http_request: Request):
         result["memory"] = "SAVED"
         return result
 
-    except Exception as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Research operation failed. Check the request and try again.",
+        ) from None
 
 
 @router.get("/history")
@@ -99,8 +102,11 @@ def live_web_search(request: SearchRequest, http_request: Request):
         result["saved_results"] = saved
         return result
 
-    except Exception as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Research operation failed. Check the request and try again.",
+        ) from None
 
 
 @router.get("/search/history")
@@ -143,5 +149,8 @@ async def research_analysis(request: AnalysisRequest, http_request: Request):
         result["saved_sources"] = saved
         return result
 
-    except Exception as error:
-        raise HTTPException(status_code=400, detail=str(error))
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail="Research operation failed. Check the request and try again.",
+        ) from None
