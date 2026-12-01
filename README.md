@@ -1,4 +1,4 @@
-﻿# 🚀 NEXUS AI
+# 🚀 NEXUS AI
 
 ![NEXUS AI Banner](assets/nexus-banner.png)
 
@@ -520,3 +520,28 @@ Run: `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`
 Run: `.\.venv\Scripts\python.exe -m compileall -q core agents integrations tools skills tests`
 
 Automated tests must not trigger external actions.
+
+
+---
+
+## Support NEXUS AI
+
+If you find NEXUS AI useful, you can support its continued development through the donation addresses below. Every contribution helps support development, testing, documentation, infrastructure, and future improvements.
+
+### Donation wallets
+
+| Network | Address |
+|---|---|
+| Bitcoin (BTC) | `bc1qc0hnfe8l2kl63frmh25dwpjfmfczgp2ylk0vce` |
+| EVM-compatible networks | `0x6e9b3a955ABCC97Df8D28d65382225EFa0034d29` |
+| Solana (SOL) | `EP4oFQ3nsRp6MFBR5UGP47BggwwqW5V9JGaMGn7PXbgE` |
+
+**Important:** Always verify the network before sending a donation. Only send assets supported by the receiving wallet on the selected network. Never send funds across incompatible networks.
+
+### Connect with the developer
+
+Follow and connect with the NEXUS AI developer on X:
+
+**X:** [@Mrvic_CU](https://x.com/Mrvic_CU)
+
+Thank you for supporting NEXUS AI and its continued development.

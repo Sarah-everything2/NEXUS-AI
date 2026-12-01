@@ -35,20 +35,72 @@ def _call_adaptively(function, values):
     return function(**kwargs)
 
 
+def _parse_whisper_time(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        parts = value.strip().split(":")
+        if len(parts) == 3:
+            return (
+                float(parts[0]) * 3600
+                + float(parts[1]) * 60
+                + float(parts[2])
+            )
+        return float(value)
+    raise ValueError("Invalid Whisper timestamp")
+
+
 def _segments_from_transcription(result):
-    if isinstance(result, list):
-        return result
-
     if isinstance(result, dict):
-        for key in ("segments", "results", "transcription"):
-            value = result.get(key)
-            if isinstance(value, list):
-                return value
+        for key in ("segments", "transcription", "results"):
+            candidate = result.get(key)
+            if isinstance(candidate, list):
+                result = candidate
+                break
 
-    raise ValueError("Whisper returned no usable transcript segments")
+    if not isinstance(result, list):
+        raise ValueError("Whisper JSON contains no transcript segments")
 
+    normalized = []
+    for item in result:
+        if not isinstance(item, dict):
+            continue
 
+        timestamps = item.get("timestamps")
+        if not isinstance(timestamps, dict):
+            timestamps = {}
+
+        start_value = item.get("start", item.get("start_seconds"))
+        end_value = item.get("end", item.get("end_seconds"))
+
+        if start_value is None:
+            start_value = timestamps.get("from")
+        if end_value is None:
+            end_value = timestamps.get("to")
+
+        try:
+            start = _parse_whisper_time(start_value)
+            end = _parse_whisper_time(end_value)
+            text = str(item.get("text", "")).strip()
+        except (TypeError, ValueError):
+            continue
+
+        if start < 0 or end <= start or not text:
+            continue
+
+        normalized.append({
+            "start": start,
+            "end": end,
+            "text": text
+        })
+
+    if not normalized:
+        raise ValueError("Whisper returned no valid timestamped segments")
+
+    return normalized
 def _normalize_highlights(items):
+    if isinstance(items, dict):
+        items = items.get("highlights", [])
     normalized = []
 
     if not isinstance(items, list):
@@ -111,18 +163,27 @@ def process_job(job):
         raise ValueError("Video duration is missing or invalid")
 
     # Transcribe with existing Whisper implementation.
-    transcription = _call_adaptively(
+    raw_transcript_path = TRANSCRIPTS / f"{job_id}_whisper.json"
+
+    _call_adaptively(
         engine.transcribe_video,
         {
             "video_path": str(source),
             "input_path": str(source),
-            "model_size": "base",
-            "model": "base",
-            "language": None
+            "output_path": str(raw_transcript_path),
+            "language": "auto",
+            "output_format": "json"
         }
     )
 
-    segments = _segments_from_transcription(transcription)
+    if not raw_transcript_path.is_file():
+        raise RuntimeError("Whisper did not create its JSON transcript")
+
+    raw_transcript = json.loads(
+        raw_transcript_path.read_text(encoding="utf-8")
+    )
+    segments = _segments_from_transcription(raw_transcript)
+
 
     transcript_path.write_text(
         json.dumps({
@@ -142,7 +203,7 @@ def process_job(job):
 
     for index, highlight in enumerate(highlights, start=1):
         start = max(0, highlight["start"])
-        end = min(duration, highlight["end"])
+        end = min(duration, highlight["end"], start + 90.0)
         clip_duration = end - start
 
         if clip_duration < 3:

@@ -9,6 +9,7 @@ from tools.trend_discovery import discover_trends
 from tools.mcp_manager import MCPManager
 from tools.github_tools import github_call, ALLOWED_TOOLS
 from tools.approval import approve_tool_call
+from tools.mcp_approval import issue_mcp_approval
 
 from integrations.mt5.client import (
     get_account as mt5_get_account,
@@ -57,75 +58,92 @@ for github_name in ALLOWED_TOOLS:
 
 
 async def execute_mcp_list_tools(server_name, **kwargs):
-    approved = approve_tool_call(
-        "mcp_list_tools",
-        {"server": server_name}
-    )
+    manager = MCPManager()
+    config = manager.config.get("mcpServers", {}).get(server_name)
 
-    if not approved:
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        raise PermissionError("MCP server is missing or disabled.")
+
+    transport_type = "http" if "url" in config else "stdio"
+    transport_config = {**config, "type": transport_type}
+
+    capability = issue_mcp_approval(
+        "list_tools",
+        server_name,
+        transport_config,
+    )
+    if capability is None:
         return "MCP action cancelled. Permission denied."
 
-    manager = MCPManager()
     validation = manager.validate_server(server_name, approved=True)
-
     if validation["status"] != "VALID":
         raise PermissionError(validation["message"])
 
-    config = manager.config["mcpServers"][server_name]
+    return await mcp_list_tools(
+        transport_config,
+        server_name=server_name,
+        capability=capability,
+    )
 
-    transport_config = {
-        **config,
-        "type": "http" if validation["type"] == "HTTP" else "stdio",
-    }
 
-    return await mcp_list_tools(transport_config)
+async def _execute_mcp_call_tool(
+    server_name,
+    tool_name,
+    arguments=None,
+    **kwargs,
+):
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        raise ValueError("A valid MCP tool name is required.")
+    if arguments is not None and not isinstance(arguments, dict):
+        raise ValueError("MCP arguments must be a dictionary.")
+
+    safe_arguments = arguments or {}
+    manager = MCPManager()
+    config = manager.config.get("mcpServers", {}).get(server_name)
+
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        raise PermissionError("MCP server is missing or disabled.")
+
+    transport_type = "http" if "url" in config else "stdio"
+    transport_config = {**config, "type": transport_type}
+
+    capability = issue_mcp_approval(
+        "call_tool",
+        server_name,
+        transport_config,
+        tool_name,
+        safe_arguments,
+    )
+    if capability is None:
+        return "MCP action cancelled. Permission denied."
+
+    validation = manager.validate_server(server_name, approved=True)
+    if validation["status"] != "VALID":
+        raise PermissionError(validation["message"])
+
+    return await mcp_call_tool(
+        transport_config,
+        tool_name,
+        safe_arguments,
+        server_name=server_name,
+        capability=capability,
+    )
 
 
 async def execute_mcp_call_tool(
     server_name,
     tool_name,
     arguments=None,
-    **kwargs
+    **kwargs,
 ):
-    if not isinstance(tool_name, str) or not tool_name:
-        raise ValueError("A valid MCP tool name is required.")
-
-    if arguments is not None and not isinstance(arguments, dict):
-        raise ValueError("MCP arguments must be a dictionary.")
-
-    approved = approve_tool_call(
-        "mcp_call_tool",
-        {
-            "server": server_name,
-            "tool": tool_name,
-            "argument_keys": list((arguments or {}).keys()),
-        }
+    # OpenMausBot must use its dedicated discovery and allowlist gate.
+    if server_name == "openmausbot":
+        raise PermissionError(
+            "OpenMausBot calls must use the dedicated allowlisted execution route."
+        )
+    return await _execute_mcp_call_tool(
+        server_name, tool_name, arguments, **kwargs
     )
-
-    if not approved:
-        return "MCP action cancelled. Permission denied."
-
-    manager = MCPManager()
-    validation = manager.validate_server(server_name, approved=True)
-
-    if validation["status"] != "VALID":
-        raise PermissionError(validation["message"])
-
-    config = manager.config["mcpServers"][server_name]
-
-    transport_config = {
-        **config,
-        "type": "http" if validation["type"] == "HTTP" else "stdio",
-    }
-
-    return await mcp_call_tool(
-        transport_config,
-        tool_name,
-        arguments or {},
-        approved=True,
-    )
-
-
 
 
 # Dedicated OpenMausBot integration.
@@ -343,7 +361,7 @@ async def execute_openmausbot_call_tool(
 
     check_depth(arguments)
 
-    result = await execute_mcp_call_tool(
+    result = await _execute_mcp_call_tool(
         server_name="openmausbot",
         tool_name=tool_name,
         arguments=arguments,
@@ -530,6 +548,18 @@ def nexus_list_agent_tasks(status=None, limit=100):
     return get_tasks(status=status, limit=limit)
 
 def nexus_update_agent_task(task_id, status):
+    """Public task management may cancel tasks, but cannot control execution."""
+    if status != "CANCELLED":
+        return {
+            "status": "REJECTED",
+            "task_id": task_id,
+            "requested_status": status,
+            "reason": (
+                "Public task updates may only request cancellation. "
+                "Starting, failing, and completing tasks are reserved "
+                "for the trusted execution lifecycle."
+            ),
+        }
     return update_task(task_id, status)
 
 def nexus_agent_workload():
@@ -630,3 +660,64 @@ TOOLS.update({
     "trading_score_market_signal": trading_score_market_signal,
     "trading_analyze_wallet_event": trading_analyze_wallet_event,
 })
+
+# NEXUS UNIFIED CHAIN-EVENT TRADING INTELLIGENCE
+from integrations.trading_intelligence.pipeline import analyze_chain_events
+
+
+def trading_analyze_chain_events(
+    chain,
+    stream,
+    watchlist,
+    limit=100,
+    market_observations=None,
+):
+    return analyze_chain_events(
+        chain,
+        stream,
+        watchlist,
+        limit=limit,
+        market_observations=market_observations,
+    )
+
+
+TOOLS.update({
+    "trading_analyze_chain_events": trading_analyze_chain_events,
+})
+
+
+from integrations.trading_intelligence.tools import (
+    trading_analyze_solana_wallet_events,
+)
+
+TOOLS.update({
+    "trading_analyze_solana_wallet_events":
+        trading_analyze_solana_wallet_events,
+})
+
+
+from integrations.trading_intelligence.tools import (
+    trading_register_wallet,
+    trading_list_wallets,
+    trading_get_wallet_history,
+)
+
+TOOLS.update({
+    "trading_register_wallet": trading_register_wallet,
+    "trading_list_wallets": trading_list_wallets,
+    "trading_get_wallet_history": trading_get_wallet_history,
+})
+
+
+# Read-only cross-chain wallet transfer history.
+from integrations.trading_intelligence.tools import trading_get_wallet_transfers
+TOOLS["trading_get_wallet_transfers"] = trading_get_wallet_transfers
+
+# NEXUS_WALLET_EVIDENCE_PROFILE_REGISTRATION
+from integrations.trading_intelligence.tools import (
+    trading_get_wallet_profile,
+    trading_rank_wallet_profiles,
+)
+
+TOOLS["trading_get_wallet_profile"] = trading_get_wallet_profile
+TOOLS["trading_rank_wallet_profiles"] = trading_rank_wallet_profiles

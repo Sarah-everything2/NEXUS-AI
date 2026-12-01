@@ -1,13 +1,6 @@
-﻿from skills.manager import list_skills
+from skills.manager import list_skills
 from tools.filesystem import list_files, read_file
 from tools.web_research import fetch_page
-from tools.approval import approve_tool_call
-from tools.mcp_manager import MCPManager
-
-from integrations.openmausbot.client import (
-    list_tools as mcp_list_tools,
-    call_tool as mcp_call_tool,
-)
 
 
 SKILL_EXECUTORS = {
@@ -40,61 +33,28 @@ async def execute_openmausbot(action, **kwargs):
         raise ValueError("Action not permitted for OpenMausBot.")
 
     server_name = kwargs.get("server_name")
-    if not isinstance(server_name, str) or not server_name:
-        raise ValueError("A valid MCP server name is required.")
-
-    manager = MCPManager()
-    config = manager.config["mcpServers"].get(server_name)
-
-    if not isinstance(config, dict):
-        raise ValueError("MCP server not found.")
-
-    if action == "list_tools":
-        approved = approve_tool_call(
-            "mcp_list_tools", {"server": server_name}
-        )
-        tool_name = None
-        arguments = {}
-    else:
-        tool_name = kwargs.get("tool_name")
-        arguments = kwargs.get("arguments") or {}
-
-        if not isinstance(tool_name, str) or not tool_name:
-            raise ValueError("A valid MCP tool name is required.")
-
-        if not isinstance(arguments, dict):
-            raise ValueError("MCP arguments must be a dictionary.")
-
-        approved = approve_tool_call(
-            "mcp_call_tool",
-            {
-                "server": server_name,
-                "tool": tool_name,
-                "argument_keys": list(arguments.keys()),
-            },
+    if server_name != "openmausbot":
+        raise PermissionError(
+            "The OpenMausBot skill can access only its configured MCP server."
         )
 
-    if not approved:
-        return "MCP action cancelled. Permission denied."
-
-    validation = manager.validate_server(server_name, approved=True)
-
-    if validation["status"] != "VALID":
-        raise PermissionError(validation["message"])
-
-    transport_config = {
-        **config,
-        "type": "http" if validation["type"] == "HTTP" else "stdio",
-    }
+    # Centralize discovery, allowlist, approval and capability enforcement.
+    from tools import manager as tool_manager
 
     if action == "list_tools":
-        return await mcp_list_tools(transport_config)
+        return await tool_manager.execute_openmausbot_list_tools()
 
-    return await mcp_call_tool(
-        transport_config,
+    tool_name = kwargs.get("tool_name")
+    arguments = kwargs.get("arguments")
+
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        raise ValueError("A valid OpenMausBot tool name is required.")
+    if arguments is not None and not isinstance(arguments, dict):
+        raise ValueError("MCP arguments must be a dictionary.")
+
+    return await tool_manager.execute_openmausbot_call_tool(
         tool_name,
-        arguments,
-        approved=True,
+        arguments=arguments or {},
     )
 
 

@@ -69,7 +69,7 @@ def next_job():
     pending = [
         j for j in _read()
         if j.get("status") == "QUEUED"
-        and int(j.get("attempts", 0)) < 3
+        and int(j.get("attempts", 0)) < 1
     ]
     pending.sort(
         key=lambda j: (-int(j.get("priority", 5)), j["created_at"])
@@ -97,10 +97,9 @@ def update_job(job_id, status, error=None):
         if error:
             job["last_error"] = str(error)[:300]
 
-        if status == "FAILED" and job.get("attempts", 0) < 3:
-            job["status"] = "QUEUED"
-        else:
-            job["status"] = status
+        # The video autopilot policy currently sets maximum_retries to 0.
+        # Failed jobs remain failed until a person explicitly requeues them.
+        job["status"] = status
 
         _save(jobs)
         return job
@@ -128,9 +127,7 @@ def recover_stale_jobs(max_age_seconds=3600):
         if now - float(job.get("updated_at", 0)) < max_age_seconds:
             continue
 
-        job["status"] = (
-            "QUEUED" if int(job.get("attempts", 0)) < 3 else "FAILED"
-        )
+        job["status"] = "FAILED"
         job["updated_at"] = now
         job["last_error"] = "Recovered interrupted processing job"
         recovered += 1

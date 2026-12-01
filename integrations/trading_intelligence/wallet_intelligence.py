@@ -1,5 +1,7 @@
-def analyze_wallet_event(event, watchlist):
-    """Identify a watched-wallet event as a research candidate only."""
+def analyze_wallet_event(event, watchlist, *, chain="evm"):
+    """Identify a watched-wallet event using the chain's address rules."""
+    if chain not in {"evm", "ethereum", "bnb", "base", "solana"}:
+        raise ValueError("Unsupported wallet address chain.")
     if not isinstance(event, dict):
         raise ValueError("Wallet event must be an object.")
     if not isinstance(watchlist, list) or len(watchlist) > 500:
@@ -9,12 +11,22 @@ def analyze_wallet_event(event, watchlist):
     if not isinstance(address, str) or not address.strip() or len(address) > 100:
         raise ValueError("Event wallet address is invalid.")
 
-    watched = {
-        item.strip().lower()
-        for item in watchlist
-        if isinstance(item, str) and item.strip() and len(item) <= 100
-    }
-    matched = address.strip().lower() in watched
+    # Solana Base58 addresses are case-sensitive. EVM hex addresses
+    # are compared case-insensitively.
+    if chain == "solana":
+        watched = {
+            item.strip()
+            for item in watchlist
+            if isinstance(item, str) and item.strip() and len(item) <= 100
+        }
+        matched = address.strip() in watched
+    else:
+        watched = {
+            item.strip().lower()
+            for item in watchlist
+            if isinstance(item, str) and item.strip() and len(item) <= 100
+        }
+        matched = address.strip().lower() in watched
 
     side = event.get("side")
     if not isinstance(side, str):

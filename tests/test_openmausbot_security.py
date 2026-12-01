@@ -50,16 +50,26 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)
 
+    async def test_generic_mcp_route_rejects_openmausbot(self):
+        with patch.object(
+            manager, "_execute_mcp_call_tool", new_callable=AsyncMock
+        ) as internal:
+            with self.assertRaises(PermissionError):
+                await manager.execute_mcp_call_tool(
+                    "openmausbot", "safe_lookup", {"query": "test"}
+                )
+        internal.assert_not_awaited()
+
     async def test_disabled_server_blocks_execution(self):
         self.config["mcpServers"]["openmausbot"]["enabled"] = False
 
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("safe_lookup")
             call.assert_not_awaited()
 
     async def test_unknown_tool_blocks_execution(self):
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("unknown_tool")
             call.assert_not_awaited()
@@ -68,7 +78,7 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             manager, "_OPENMAUSBOT_DISCOVERY_TIME", 0.0
         ), patch.object(
-            manager, "execute_mcp_call_tool", new_callable=AsyncMock
+            manager, "_execute_mcp_call_tool", new_callable=AsyncMock
         ) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("safe_lookup")
@@ -78,7 +88,7 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.config["mcpServers"]["openmausbot"]["url"] = "https://changed.example/mcp"
 
         with patch.object(
-            manager, "execute_mcp_call_tool", new_callable=AsyncMock
+            manager, "_execute_mcp_call_tool", new_callable=AsyncMock
         ) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("safe_lookup")
@@ -87,7 +97,7 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_must_be_explicitly_allowlisted(self):
         self.config["mcpServers"]["openmausbot"]["allowed_tools"] = []
 
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("safe_lookup")
             call.assert_not_awaited()
@@ -95,13 +105,13 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
     async def test_approval_cannot_be_disabled(self):
         self.config["mcpServers"]["openmausbot"]["require_approval"] = False
 
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(PermissionError):
                 await manager.execute_openmausbot_call_tool("safe_lookup")
             call.assert_not_awaited()
 
     async def test_non_object_arguments_are_rejected(self):
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(TypeError):
                 await manager.execute_openmausbot_call_tool(
                     "safe_lookup", arguments=["invalid"]
@@ -109,7 +119,7 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
             call.assert_not_awaited()
 
     async def test_oversized_arguments_are_rejected(self):
-        with patch.object(manager, "execute_mcp_call_tool", new_callable=AsyncMock) as call:
+        with patch.object(manager, "_execute_mcp_call_tool", new_callable=AsyncMock) as call:
             with self.assertRaises(ValueError):
                 await manager.execute_openmausbot_call_tool(
                     "safe_lookup", arguments={"data": "x" * 70000}
@@ -118,7 +128,7 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oversized_response_is_rejected(self):
         with patch.object(
-            manager, "execute_mcp_call_tool",
+            manager, "_execute_mcp_call_tool",
             new_callable=AsyncMock,
             return_value={"data": "x" * 1_100_000},
         ) as call:
@@ -128,13 +138,11 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mcp_executor_denied_approval_blocks_client(self):
         with patch.object(
-            manager, "approve_tool_call", return_value=False
+            manager, "issue_mcp_approval", return_value=None
         ) as approval, patch.object(
-            manager.MCPManager
-            if False else manager, "mcp_call_tool",
-            new_callable=AsyncMock
+            manager, "mcp_call_tool", new_callable=AsyncMock
         ) as client:
-            result = await manager.execute_mcp_call_tool(
+            result = await manager._execute_mcp_call_tool(
                 "openmausbot", "safe_lookup", {"query": "test"}
             )
             self.assertIn("cancelled", result.lower())
@@ -152,30 +160,32 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
                 }
             }
         })
-        with patch.object(manager, "MCPManager", return_value=fake), \
-             patch.object(manager, "approve_tool_call", return_value=True), \
-             patch.object(
+        capability = object()
+        with patch.object(manager, "MCPManager", return_value=fake),              patch.object(
+                 manager, "issue_mcp_approval", return_value=capability
+             ) as approval,              patch.object(
                  fake, "validate_server",
                  return_value={"status": "VALID", "type": "STDIO"}
-             ), \
-             patch.object(
+             ),              patch.object(
                  manager, "mcp_call_tool",
                  new_callable=AsyncMock,
                  return_value={"status": "ok"}
              ) as client:
-            result = await manager.execute_mcp_call_tool(
+            result = await manager._execute_mcp_call_tool(
                 "openmausbot", "safe_lookup", {"query": "test"}
             )
             self.assertEqual(result, {"status": "ok"})
+            approval.assert_called_once()
             client.assert_awaited_once()
-            self.assertTrue(client.await_args.kwargs["approved"])
-
+            self.assertIs(client.await_args.kwargs["capability"], capability)
+            self.assertEqual(client.await_args.kwargs["server_name"], "openmausbot")
+            self.assertNotIn("approved", client.await_args.kwargs)
 
     async def test_valid_call_still_uses_approval_path(self):
         expected = {"status": "ok"}
 
         with patch.object(
-            manager, "execute_mcp_call_tool",
+            manager, "_execute_mcp_call_tool",
             new_callable=AsyncMock,
             return_value=expected,
         ) as call:

@@ -90,5 +90,13 @@ temp/
 # Timestamped local backup files
 *.backup_*
 # Runtime process locks
-.external-miners.lock\n/config/agent_runtime.jso\n/config/agent_runtime.json\n
 /config/agent_runtime.json
+# Exclude non-redistributable and unapproved bundled binaries
+/Coreinfo*.exe
+/Eula.txt
+# Exclude XMRig and its wallet/runtime configuration
+/miners/xmrig/
+/config/xmrig.profiles.json
+# Runtime process locks and private agent configuration
+.external-miners.lock
+/config/media_generation/comfyui.json
