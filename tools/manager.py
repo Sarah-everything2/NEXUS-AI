@@ -383,7 +383,8 @@ async def execute_openmausbot_call_tool(
 
     current_fingerprint = _openmausbot_config_fingerprint(config)
     if (
-        time.monotonic() - _OPENMAUSBOT_DISCOVERY_TIME
+        _OPENMAUSBOT_DISCOVERY_TIME <= 0.0
+        or time.monotonic() - _OPENMAUSBOT_DISCOVERY_TIME
         > _OPENMAUSBOT_DISCOVERY_TTL
         or _OPENMAUSBOT_DISCOVERY_CONFIG_FINGERPRINT != current_fingerprint
         or tool_name not in _OPENMAUSBOT_DISCOVERED_TOOLS

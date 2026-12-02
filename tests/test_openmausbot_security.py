@@ -78,6 +78,8 @@ class OpenMausBotSecurityTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             manager, "_OPENMAUSBOT_DISCOVERY_TIME", 0.0
         ), patch.object(
+            manager.time, "monotonic", return_value=100.0
+        ), patch.object(
             manager, "_execute_mcp_call_tool", new_callable=AsyncMock
         ) as call:
             with self.assertRaises(PermissionError):

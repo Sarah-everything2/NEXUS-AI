@@ -9,6 +9,7 @@ fastmcp>=4.2.1
 google-api-python-client
 google-auth-oauthlib
 keyring
+PyGithub>=2.5,<3
 pydantic
 python-dotenv
 requests
