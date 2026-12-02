@@ -6,7 +6,7 @@
       "purpose": "Isolated browser automation through MCP"
     },
     "spiderfoot": {
-      "enabled": false,
+      "enabled": true,
       "purpose": "Optional authorized OSINT service",
       "mode": "external_service"
     },

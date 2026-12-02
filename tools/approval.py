@@ -9,7 +9,7 @@ def _confirm_interactively(prompt, expected):
         if not sys.stdin or not sys.stdin.isatty():
             print("BLOCKED: Interactive approval is unavailable.")
             return False
-        return input(prompt) == expected
+        return input(prompt).strip() == expected
     except (EOFError, OSError):
         return False
 
