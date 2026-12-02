@@ -88,3 +88,25 @@ def trading_rank_wallet_profiles(chain=None, limit=100, history_limit=500):
     return rank_wallet_profiles(
         chain, limit=limit, history_limit=history_limit
     )
+
+# Unified market assessment: shared strategy + theoretical risk sizing.
+from integrations.trading_intelligence.engine import analyze_market_setup
+
+
+
+def trading_analyze_market_setup(
+    market,
+    position=None,
+    wallet_event=None,
+    solana_events=None,
+    evm_events=None,
+    chain_event_request=None,
+):
+    return analyze_market_setup(
+        market,
+        position=position,
+        wallet_event=wallet_event,
+        solana_events=solana_events,
+        evm_events=evm_events,
+        chain_event_request=chain_event_request,
+    )

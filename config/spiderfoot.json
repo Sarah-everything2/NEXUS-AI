@@ -1,0 +1,8 @@
+﻿{
+  "enabled": false,
+  "mode": "external_service",
+  "base_url": "https://127.0.0.1:5001",
+  "require_authorized_asset": true,
+  "allow_active_scans": false,
+  "timeout_seconds": 15
+}

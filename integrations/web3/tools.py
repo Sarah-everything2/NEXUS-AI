@@ -1,11 +1,13 @@
 """Read-only Web3 tools registered with NEXUS CORE."""
 from integrations.web3.client import CHAINS, chain_health, token_market
+from integrations.web3.provider_registry import get_provider_status
 
 
 def web3_status():
     return {
         "subsystem": "NEXUS Web3 Intelligence",
         "supported_chains": list(CHAINS.keys()),
+        "rpc_providers": get_provider_status(),
         "available_tools": [
             "web3_status", "web3_chain_health", "web3_token_market", "web3_chain_head", "web3_scan_evm_events", "web3_scan_solana_events"
         ],

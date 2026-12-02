@@ -33,6 +33,28 @@ CHAINS = {
     },
 }
 
+
+from integrations.web3.provider_registry import resolve_rpc_config
+
+
+class _ProviderAwareChains(dict):
+    """Resolve the RPC endpoint at lookup time, preserving existing config shape."""
+
+    def __getitem__(self, chain):
+        config = dict(super().__getitem__(chain))
+        selected = resolve_rpc_config(chain, config["rpc"])
+        config["rpc"] = selected["url"]
+        return config
+
+    def get(self, chain, default=None):
+        try:
+            return self[chain]
+        except KeyError:
+            return default
+
+
+CHAINS = _ProviderAwareChains(CHAINS)
+
 DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/latest/dex/tokens/"
 MAX_RESPONSE_BYTES = 256_000
 TIMEOUT = httpx.Timeout(12.0, connect=5.0)

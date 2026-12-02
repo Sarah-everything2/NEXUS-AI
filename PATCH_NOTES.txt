@@ -1,0 +1,52 @@
+NEXUS-AI GOVERNANCE PATCH
+========================
+
+Purpose
+-------
+Remove the AUTONOMOUS_SAFE_TOOLS constant and its dependencies from the
+provided CORE execution paths. Replace static name-set checks with dynamic
+registry discovery and explicit per-tool risk metadata.
+
+Files
+-----
+core/agent.py
+core/tool_governance.py
+tools/manager.py
+integrations/agents/framework_adapters.py
+integrations/autonomy/coordinator.py
+tests/test_framework_adapters.py
+tests/test_framework_governance_execution.py
+tests/test_tool_governance_metadata.py (new)
+
+Behavior
+--------
+- The live tools.manager.TOOLS registry remains the source of registered tools.
+- Tools may enter autonomous execution only when registered with explicit
+  risk, capability, approval, and autonomous metadata.
+- Tools without metadata remain registered for their existing governed/manual
+  routes but are denied autonomous execution by default.
+- Authorization checks the current policy, account/role permission, metadata,
+  and emergency-stop mechanism.
+- DSPy, the legacy autonomous task runner, the coordinator, and framework
+  adapters use the same central governance decision.
+- The framework adapter retains argument validation and emergency-stop checks.
+- Existing GitHub, MCP, OpenMausBot, X publishing, YouTube publishing, trading,
+  wallet, and mining execution approval/safety paths are not removed.
+- GitHub publication is no longer exposed as an autonomous planner action.
+  It remains on its dedicated approval and confirmation path.
+- The coordinator's separate retry/idempotency policy remains separate from
+  tool authorization.
+
+Important
+---------
+This archive contains only the source files supplied in the uploaded
+NEXUS governance archive. It does not prove that other files elsewhere in
+the local repository contain no references. Run the repository-wide search
+shown in the chat after applying the patch.
+
+Validation performed here
+-------------------------
+- Python syntax compilation: all 8 patched Python files passed.
+- New central governance metadata tests: 4 passed in an isolated test harness.
+- Full NEXUS integration test suite was not run because the uploaded archive
+  does not include the rest of the application and its dependencies.

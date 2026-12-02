@@ -4,7 +4,6 @@ from brain.ollama_client import OllamaClient
 from memory.store import save_message, get_recent_messages
 from tools.manager import execute_tool, get_available_tools, get_mcp_servers
 from tools.approval import approve_tool_call
-from tools.github_tools import READ_ONLY_TOOLS
 from skills.manager import list_skills, read_skill
 from agents.dispatcher import dispatch_request
 from core.toolcalling.selector import ToolSelector
@@ -12,9 +11,7 @@ from integrations.dspy import DSPyEngine
 from integrations.evolution import EvolutionEngine
 from integrations.autonomy import AutonomousCoordinator
 from integrations.agents import AgentRuntime
-from integrations.youtube.upload import load_config
 
-from core.tool_governance import AUTONOMOUS_SAFE_TOOLS
 
 
 class NexusAgent:
@@ -22,6 +19,8 @@ class NexusAgent:
     STANDARD_USER_TOOLS = frozenset({
         "web_research",
         "trend_discovery",
+
+        "trading_analyze_market_setup",
     })
 
     def __init__(self, user_id=None, user_role=None):
@@ -122,8 +121,10 @@ class NexusAgent:
     async def dspy_plan(self, question):
         """Generate a proposal, validating tools without executing them."""
         try:
-            available = get_available_tools()
-            result = await self.intelligence.aplan(question, available)
+            available = set(get_available_tools())
+            from core.tool_governance import get_autonomous_tools
+            permitted = set(get_autonomous_tools(self)) & available
+            result = await self.intelligence.aplan(question, sorted(permitted))
 
             import json
             proposed = json.loads(result["actions_json"])
@@ -139,8 +140,8 @@ class NexusAgent:
             validated = []
             rejected = 0
 
-            # Autonomous DSPy plans may contain only explicitly allowlisted
-            # routine tools. Protected actions remain outside this pathway.
+            # Proposals are limited to dynamically registered tools that pass
+            # the central risk, permission, policy, and emergency-stop gates.
             for action in actions[:3]:
                 if not isinstance(action, dict):
                     rejected += 1
@@ -151,9 +152,7 @@ class NexusAgent:
 
                 if (
                     isinstance(tool, str)
-                    and tool in available
-                    and tool in AUTONOMOUS_SAFE_TOOLS
-                    and self._tool_allowed(tool)
+                    and tool in permitted
                     and isinstance(arguments, dict)
                 ):
                     validated.append({
@@ -202,64 +201,23 @@ class NexusAgent:
         if self.user_role not in (None, "admin"):
             return False
         return True
+
     async def run_autonomous_task(self, question):
-
         settings = load_settings()
-
         if not settings.get("autonomous_mode", False):
             return None
 
-        safe_tools = [
-            "list_files",
-            "read_file",
-            "web_research",
-            "trend_discovery",
-            "signal_commander_discover", "signal_commander_dashboard", "signal_commander_memory", "signal_commander_insights", "signal_commander_report_search", "signal_commander_registry_audit",
-            "xmrig_status",
-            "xmrig_health",
-            "xmrig_logs",
-            "xmrig_recovery_check",
-            "video_probe",
-            "video_transcribe",
-            "video_detect_highlights",
-            "video_extract_clip",
-            "video_create_vertical_short",
-            "video_create_subtitles",
-            "video_burn_subtitles",
-            "youtube_status",
-            "youtube_channel",
-            "youtube_controls",
-    "x_status",
-    "x_account",
-    "x_analytics",
-    "x_search_trends",
-    "x_account_timeline",
-            "mt5_get_account",
-            "mt5_get_price",
-            "mt5_get_positions",
-            "mt5_get_history",
-            "mt5_get_strategy_signal",
-        ]
+        from core.tool_governance import (
+            authorize_autonomous_tool,
+            get_autonomous_tools,
+        )
 
-        if self.user_role == "user":
-            safe_tools = sorted(self.STANDARD_USER_TOOLS)
-        else:
-            youtube_config = load_config()
-            if youtube_config.get("allow_autonomous_private_uploads", False):
-                safe_tools.append("youtube_upload_autonomous")
-
-            available_tools = set(get_available_tools())
-            safe_tools += [
-                f"github_{tool}"
-                for tool in sorted(READ_ONLY_TOOLS)
-                if f"github_{tool}" in available_tools
-            ]
-
+        permitted_tools = get_autonomous_tools(self)
         prompt = f"""
 You are the NEXUS AI autonomous task planner.
 
-Available safe tools:
-{safe_tools}
+Dynamically registered tools permitted by central risk governance:
+{permitted_tools}
 
 User request:
 {question}
@@ -267,14 +225,14 @@ User request:
 Rules:
 - Select tools only when necessary.
 - Use no more than 3 actions.
-- Only use tools from the available safe tools list.
-- Never select write_file or delete_file.
-- Signal Commander is research-only: it discovers and ranks opportunities, verifies available evidence and saves reports. It must never publish, trade, mine or execute external actions.
-- Never perform financial transactions.
-- Never invent tool names.
-- If no tool is needed, return an empty actions list.
+- Select only tools from the permitted list.
+- Never invent tool names or arguments.
+- Never publish, trade, submit transactions, start or stop miners,
+  delete files, change accounts, or access credentials autonomously.
+- Consequential actions must use their dedicated approval workflows.
+- If no permitted tool is useful, return an empty actions list.
 
-Return ONLY valid JSON in this format:
+Return ONLY valid JSON:
 {{
     "actions": [
         {{
@@ -284,55 +242,60 @@ Return ONLY valid JSON in this format:
     ]
 }}
 """
-
         response = await self.generate_response([
             {"role": "user", "content": prompt}
         ])
 
         try:
             plan = json.loads(response)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, TypeError):
             return None
 
+        if not isinstance(plan, dict):
+            return None
         actions = plan.get("actions", [])
-
         if not isinstance(actions, list):
             return None
 
         results = []
         executed_tools = set()
+        permitted_set = set(permitted_tools)
 
         for action in actions[:3]:
-
             if not isinstance(action, dict):
                 continue
 
             tool_name = action.get("tool")
             arguments = action.get("arguments", {})
-
-            if tool_name not in safe_tools:
+            if (
+                not isinstance(tool_name, str)
+                or tool_name not in permitted_set
+                or not isinstance(arguments, dict)
+                or "_autonomous" in arguments
+                or any(not isinstance(key, str) for key in arguments)
+            ):
                 continue
 
-            if not isinstance(arguments, dict):
+            try:
+                tool_key = (
+                    tool_name,
+                    json.dumps(arguments, sort_keys=True, allow_nan=False),
+                )
+            except (TypeError, ValueError):
                 continue
-
-            tool_key = (tool_name, json.dumps(arguments, sort_keys=True))
 
             if tool_key in executed_tools:
                 continue
-
             executed_tools.add(tool_key)
 
-            result = await self.use_tool(
-                tool_name,
-                _autonomous=True,
-                **arguments
-            )
+            allowed, _reason = authorize_autonomous_tool(self, tool_name)
+            if not allowed:
+                continue
 
-            results.append({
-                "tool": tool_name,
-                "result": str(result)
-            })
+            result = await self.use_tool(
+                tool_name, _autonomous=True, **arguments
+            )
+            results.append({"tool": tool_name, "result": str(result)})
 
         return results
 
@@ -617,28 +580,28 @@ Respect all NEXUS AI safety rules.
 
         # GitHub and MCP executors enforce approval inside tools.manager.
         if tool_name.startswith("github_"):
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
         if tool_name.startswith("mcp_"):
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
         if tool_name.startswith("openmausbot_"):
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
         if tool_name == "youtube_upload_autonomous":
             if not _autonomous:
                 return "Autonomous upload tool is restricted to the autonomous task runner."
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
         if tool_name == "youtube_upload":
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
         # X publishing tools enforce approval internally.
         # X Growth publication delegates to those same protected wrappers.
 
         if tool_name in ("x_post", "x_thread", "x_growth_publish_draft"):
 
-            return await execute_tool(tool_name, **kwargs)
+            return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
 
         # Autonomous calls have already passed the shared CORE
@@ -650,7 +613,7 @@ Respect all NEXUS AI safety rules.
         if not approved:
             return "Action cancelled. Permission denied."
 
-        return await execute_tool(tool_name, **kwargs)
+        return await execute_tool(tool_name, _agent=self, _autonomous=_autonomous, **kwargs)
 
 
 

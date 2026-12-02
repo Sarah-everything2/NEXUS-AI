@@ -20,7 +20,7 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await run_framework("unknown", object(), "task", object())
 
-    async def test_tool_outside_allowlist_is_rejected(self):
+    async def test_tool_without_governance_permission_is_rejected(self):
         agent = type("FakeAgent", (), {
             "autonomy": type(
                 "FakeCoordinator", (),
@@ -29,8 +29,8 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
             "_tool_allowed": lambda self, name: True,
             "use_tool": AsyncMock(return_value="should-not-run"),
         })()
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
             with self.assertRaises(PermissionError):
                 await _invoke(agent, "delete_file", {})
         agent.use_tool.assert_not_awaited()
@@ -44,8 +44,8 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
             "_tool_allowed": lambda self, name: name == "read_file",
             "use_tool": AsyncMock(return_value="contents"),
         })()
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
             result = await _invoke(agent, "read_file", {"path": "README.md"})
         self.assertEqual(result, "contents")
         agent.use_tool.assert_awaited_once_with(
@@ -66,8 +66,8 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
             "use_tool": AsyncMock(return_value="should-not-run"),
         })()
 
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
             with self.assertRaisesRegex(RuntimeError, "stopped"):
                 await _invoke(agent, "read_file", {"path": "README.md"})
 
@@ -90,8 +90,8 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
             "use_tool": AsyncMock(return_value="should-not-run"),
         })()
 
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
             with self.assertRaises((RuntimeError, PermissionError)):
                 await _invoke(agent, "read_file", {"path": "README.md"})
 
@@ -106,8 +106,8 @@ class FrameworkAdapterTests(unittest.IsolatedAsyncioTestCase):
             "_tool_allowed": lambda self, name: False,
             "use_tool": AsyncMock(return_value="should-not-run"),
         })()
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
             with self.assertRaises(PermissionError):
                 await _invoke(agent, "read_file", {})
         agent.use_tool.assert_not_awaited()

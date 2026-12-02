@@ -24,22 +24,93 @@ from integrations.openmausbot.client import (
 )
 
 
-TOOLS = {
-    "list_files": list_files,
-    "read_file": read_file,
-    "write_file": write_file,
-    "delete_file": delete_file,
-    "web_research": fetch_page,
-    "trend_discovery": discover_trends,
-}
+# Dynamic tool registry. Governance metadata is attached at registration time;
+# tools without explicit metadata remain unavailable to autonomous execution.
+TOOLS = {}
+TOOL_METADATA = {}
 
-TOOLS.update({
+
+def register_tool(
+    name,
+    handler,
+    *,
+    risk_level,
+    capabilities,
+    autonomous=False,
+    requires_approval=True,
+    idempotent=False,
+):
+    if not isinstance(name, str) or not name.strip() or not callable(handler):
+        raise ValueError("A tool registration requires a name and callable handler.")
+    if risk_level not in {"read_only", "low", "moderate", "high", "critical"}:
+        raise ValueError("Unsupported tool risk level.")
+    if not isinstance(capabilities, (list, tuple, set, frozenset)):
+        raise TypeError("Tool capabilities must be a collection of strings.")
+    normalized = tuple(sorted(set(capabilities)))
+    if not normalized or any(not isinstance(item, str) or not item for item in normalized):
+        raise ValueError("Tool capabilities must contain non-empty strings.")
+    if not isinstance(autonomous, bool) or not isinstance(requires_approval, bool):
+        raise TypeError("Tool governance flags must be booleans.")
+    if not isinstance(idempotent, bool):
+        raise TypeError("Tool idempotency metadata must be boolean.")
+    if autonomous and (risk_level not in {"read_only", "low"} or requires_approval):
+        raise ValueError("Autonomous tools must be low-risk and not require approval.")
+
+    TOOLS[name] = handler
+    TOOL_METADATA[name] = {
+        "risk_level": risk_level,
+        "capabilities": normalized,
+        "autonomous": autonomous,
+        "requires_approval": requires_approval,
+        "idempotent": idempotent,
+        "_handler": handler,
+    }
+    return handler
+
+
+def get_tool_metadata(name):
+    metadata = TOOL_METADATA.get(name)
+    if not isinstance(metadata, dict) or TOOLS.get(name) is not metadata.get("_handler"):
+        return None
+    return {key: value for key, value in metadata.items() if key != "_handler"}
+
+
+# Explicit metadata is declared alongside each registration. Unannotated tools
+# remain available to ordinary governed use but default to non-autonomous.
+register_tool(
+    "list_files", list_files, risk_level="read_only",
+    capabilities=("filesystem.read",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
+register_tool(
+    "read_file", read_file, risk_level="read_only",
+    capabilities=("filesystem.read",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
+TOOLS.update({"write_file": write_file, "delete_file": delete_file})
+register_tool(
+    "web_research", fetch_page, risk_level="read_only",
+    capabilities=("network.read",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
+register_tool(
+    "trend_discovery", discover_trends, risk_level="read_only",
+    capabilities=("network.read",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
+
+for _name, _handler in {
     "mt5_get_account": mt5_get_account,
     "mt5_get_price": mt5_get_price,
     "mt5_get_positions": mt5_get_positions,
     "mt5_get_history": mt5_get_history,
     "mt5_get_strategy_signal": mt5_get_strategy_signal,
-})
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("mt5.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 def make_github_executor(mcp_tool_name):
     async def execute(**kwargs):
@@ -399,10 +470,18 @@ from tools.xmrig_tools import (
     xmrig_configure_pool, xmrig_start, xmrig_stop, xmrig_recovery_check,
 )
 
-TOOLS.update({
+for _name, _handler in {
     "xmrig_status": xmrig_status,
     "xmrig_health": xmrig_health,
     "xmrig_logs": xmrig_logs,
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("mining.status_read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
+
+TOOLS.update({
     "xmrig_configure_pool": xmrig_configure_pool,
     "xmrig_start": xmrig_start,
     "xmrig_stop": xmrig_stop,
@@ -415,8 +494,12 @@ from integrations.video_clipping.engine import (
     create_vertical_short,
 )
 
+register_tool(
+    "video_probe", probe_video, risk_level="read_only",
+    capabilities=("video.metadata_read",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
 TOOLS.update({
-    "video_probe": probe_video,
     "video_extract_clip": extract_clip,
     "video_create_vertical_short": create_vertical_short,
 })
@@ -432,7 +515,11 @@ from integrations.video_clipping.engine import burn_subtitles
 TOOLS["video_burn_subtitles"] = burn_subtitles
 from integrations.video_clipping.engine import detect_highlights
 
-TOOLS["video_detect_highlights"] = detect_highlights
+register_tool(
+    "video_detect_highlights", detect_highlights, risk_level="read_only",
+    capabilities=("video.analysis",), autonomous=True,
+    requires_approval=False, idempotent=True,
+)
 
 
 def get_available_tools():
@@ -443,11 +530,58 @@ def get_mcp_servers():
     return MCPManager().list_servers()
 
 
-async def execute_tool(registered_tool_name, **kwargs):
+async def execute_tool(
+    registered_tool_name,
+    *,
+    _agent=None,
+    _autonomous=False,
+    **kwargs,
+):
+    """Central execution boundary for registered NEXUS tools.
+
+    Agent calls carry their authenticated agent context. Autonomous calls
+    are independently re-authorized here. Direct non-agent execution is
+    restricted to the existing GitHub allowlist wrappers, which perform
+    their own approval check before contacting GitHub.
+    """
     if registered_tool_name not in TOOLS:
         raise ValueError(f"Unknown tool: {registered_tool_name}")
 
-    result = TOOLS[registered_tool_name](**kwargs)
+    handler = TOOLS[registered_tool_name]
+
+    if _agent is None:
+        # Preserve the existing direct GitHub approval-wrapper interface.
+        # Do not extend this exception to arbitrary tools or name prefixes.
+        is_approved_github_wrapper = (
+            isinstance(registered_tool_name, str)
+            and registered_tool_name.startswith("github_")
+            and registered_tool_name[len("github_"):] in ALLOWED_TOOLS
+        )
+        if not is_approved_github_wrapper:
+            raise PermissionError(
+                "Direct tool execution requires an authenticated agent context."
+            )
+    else:
+        try:
+            if not callable(getattr(_agent, "_tool_allowed", None)):
+                return "Action denied. Agent permission context is invalid."
+
+            if not _agent._tool_allowed(registered_tool_name):
+                return "Action denied. This tool is not available to your account role."
+
+            if _autonomous:
+                from core.tool_governance import authorize_autonomous_tool
+
+                allowed, reason = authorize_autonomous_tool(
+                    _agent, registered_tool_name
+                )
+                if not allowed:
+                    return f"Autonomous action blocked. {reason}"
+
+        except Exception:
+            return "Action denied. Execution governance could not be verified."
+
+    result = handler(**kwargs)
 
     if inspect.isawaitable(result):
         result = await result
@@ -475,9 +609,17 @@ from integrations.youtube.tools import (
     youtube_upload_autonomous,
 )
 
-TOOLS.update({
+for _name, _handler in {
     "youtube_status": youtube_status,
     "youtube_channel": youtube_channel,
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("youtube.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
+
+TOOLS.update({
     "youtube_controls": youtube_controls,
     "youtube_upload": youtube_upload,
     "youtube_upload_autonomous": youtube_upload_autonomous,
@@ -497,11 +639,16 @@ from integrations.x_platform.tools import (
     x_analytics,
 )
 
-TOOLS.update({
+for _name, _handler in {
     "x_status": x_status,
     "x_account": x_account,
     "x_analytics": x_analytics,
-})
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("x.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 
 from integrations.x_platform.tools import (
@@ -509,10 +656,15 @@ from integrations.x_platform.tools import (
     x_account_timeline,
 )
 
-TOOLS.update({
+for _name, _handler in {
     "x_search_trends": x_search_trends,
     "x_account_timeline": x_account_timeline,
-})
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("x.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 
 from integrations.x_platform.tools import x_post, x_thread
@@ -539,7 +691,11 @@ async def signal_commander_discover(root_niche="Artificial Intelligence"):
     return await run_discovery(root_niche=root_niche.strip())
 
 
-TOOLS["signal_commander_discover"] = signal_commander_discover
+register_tool(
+    "signal_commander_discover", signal_commander_discover,
+    risk_level="low", capabilities=("research.read", "local_state.write"),
+    autonomous=True, requires_approval=False, idempotent=False,
+)
 
 # NEXUS persistent intelligence task management
 from agents.task_store import get_tasks, update_task
@@ -592,11 +748,18 @@ from skills.signal_commander.intelligence_dashboard import (
     audit_central_tool_registry,
 )
 
-TOOLS["signal_commander_dashboard"] = get_intelligence_dashboard
-TOOLS["signal_commander_memory"] = get_discovery_memory_insights
-TOOLS["signal_commander_insights"] = get_signal_commander_insights
-TOOLS["signal_commander_report_search"] = search_discovery_reports
-TOOLS["signal_commander_registry_audit"] = audit_central_tool_registry
+for _name, _handler in {
+    "signal_commander_dashboard": get_intelligence_dashboard,
+    "signal_commander_memory": get_discovery_memory_insights,
+    "signal_commander_insights": get_signal_commander_insights,
+    "signal_commander_report_search": search_discovery_reports,
+    "signal_commander_registry_audit": audit_central_tool_registry,
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("research.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 # NEXUS local-only ComfyUI video generation
 from integrations.media_generation import (
@@ -639,14 +802,19 @@ from integrations.web3.tools import (
     web3_scan_solana_events,
 )
 
-TOOLS.update({
+for _name, _handler in {
     "web3_status": web3_status,
     "web3_chain_health": web3_chain_health,
     "web3_token_market": web3_token_market,
     "web3_chain_head": web3_chain_head,
     "web3_scan_evm_events": web3_scan_evm_events,
     "web3_scan_solana_events": web3_scan_solana_events,
-})
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("web3.read",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 
 # NEXUS SHARED TRADING INTELLIGENCE (READ-ONLY ANALYSIS)
@@ -655,11 +823,16 @@ from integrations.trading_intelligence.tools import (
     trading_score_market_signal,
     trading_analyze_wallet_event,
 )
-TOOLS.update({
+for _name, _handler in {
     "trading_calculate_position_size": trading_calculate_position_size,
     "trading_score_market_signal": trading_score_market_signal,
     "trading_analyze_wallet_event": trading_analyze_wallet_event,
-})
+}.items():
+    register_tool(
+        _name, _handler, risk_level="read_only",
+        capabilities=("trading.analysis",), autonomous=True,
+        requires_approval=False, idempotent=True,
+    )
 
 # NEXUS UNIFIED CHAIN-EVENT TRADING INTELLIGENCE
 from integrations.trading_intelligence.pipeline import analyze_chain_events
@@ -721,3 +894,62 @@ from integrations.trading_intelligence.tools import (
 
 TOOLS["trading_get_wallet_profile"] = trading_get_wallet_profile
 TOOLS["trading_rank_wallet_profiles"] = trading_rank_wallet_profiles
+
+# Unified NEXUS market assessment; analysis only, no order execution.
+from integrations.trading_intelligence.tools import trading_analyze_market_setup
+
+TOOLS["trading_analyze_market_setup"] = trading_analyze_market_setup
+
+
+# NEXUS_READ_ONLY_TRADING_METADATA_V2
+# These existing handlers perform analysis or wallet-history reads.
+# No signing, order submission, or transaction execution is introduced.
+_NEXUS_READ_ONLY_TOOL_NAMES = (
+    "trading_analyze_chain_events",
+    "trading_analyze_solana_wallet_events",
+    "trading_list_wallets",
+    "trading_get_wallet_history",
+    "trading_get_wallet_transfers",
+    "trading_get_wallet_profile",
+    "trading_rank_wallet_profiles",
+    "trading_analyze_market_setup",
+)
+
+for _nexus_name in _NEXUS_READ_ONLY_TOOL_NAMES:
+    _nexus_handler = TOOLS.get(_nexus_name)
+    if _nexus_handler is not None and _nexus_name not in TOOL_METADATA:
+        register_tool(
+            _nexus_name,
+            _nexus_handler,
+            risk_level="read_only",
+            capabilities=("trading.analysis", "wallet.read"),
+            autonomous=True,
+            requires_approval=False,
+            idempotent=True,
+        )
+
+# Registering a wallet watchlist changes local state; retain approval.
+_nexus_watchlist_handler = TOOLS.get("trading_register_wallet")
+if (
+    _nexus_watchlist_handler is not None
+    and "trading_register_wallet" not in TOOL_METADATA
+):
+    register_tool(
+        "trading_register_wallet",
+        _nexus_watchlist_handler,
+        risk_level="low",
+        capabilities=("wallet.watchlist.write",),
+        autonomous=False,
+        requires_approval=True,
+        idempotent=True,
+    )
+
+# NEXUS_EXTERNAL_HUB_REGISTRATION
+try:
+    from integrations.external_hub.tools import EXTERNAL_TOOLS
+    if isinstance(TOOLS, dict):
+        TOOLS.update(EXTERNAL_TOOLS)
+except Exception:
+    # Optional integrations must not prevent core NEXUS startup.
+    pass
+# END_NEXUS_EXTERNAL_HUB_REGISTRATION

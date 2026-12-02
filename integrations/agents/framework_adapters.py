@@ -23,7 +23,7 @@ def _autonomy_policy_enabled():
 
     policy_path = _Path(__file__).resolve().parents[2] / "config" / "autonomy_policy.json"
     try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
         autonomy = policy.get("autonomy", {})
         safety = policy.get("safety", {})
         return bool(
@@ -43,7 +43,7 @@ def _check_emergency_stop(nexus_agent):
     """Honor the existing autonomous-cycle cancellation mechanism."""
     policy_path = _Path(__file__).resolve().parents[2] / "config" / "autonomy_policy.json"
     try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
         safety = policy.get("safety", {})
         if not isinstance(safety, dict):
             raise RuntimeError("Invalid NEXUS safety policy.")
@@ -61,7 +61,7 @@ def _check_emergency_stop(nexus_agent):
         raise RuntimeError("Unable to verify NEXUS emergency-stop state.") from exc
 
 def _safe_tools(nexus_agent):
-    """Expose only registered, allowlisted tools permitted by NEXUS policy."""
+    """Expose registered tools that pass central risk-based governance."""
     if not _autonomy_policy_enabled():
         return []
 
@@ -71,32 +71,17 @@ def _safe_tools(nexus_agent):
         return []
 
     try:
-        from core import agent as core_agent
-
-        allowed = getattr(core_agent, "AUTONOMOUS_SAFE_TOOLS", ())
-        available = core_agent.get_available_tools()
-        if not isinstance(allowed, (set, frozenset, list, tuple)):
+        from core.tool_governance import get_autonomous_tools
+        permitted = get_autonomous_tools(nexus_agent)
+        if not isinstance(permitted, (list, tuple, set, frozenset)):
             return []
-        if not isinstance(available, (set, frozenset, list, tuple)):
-            return []
-        permitted = set(allowed) & set(available)
         checker = getattr(nexus_agent, "_tool_allowed", None)
         if not callable(checker):
             return []
-
-        from core.tool_governance import authorize_autonomous_tool
-
-        approved = []
-        for name in sorted(permitted):
-            if not isinstance(name, str) or not name or not checker(name):
-                continue
-            try:
-                allowed, _reason = authorize_autonomous_tool(nexus_agent, name)
-            except Exception:
-                continue
-            if allowed is True:
-                approved.append(name)
-        return approved[:3]
+        return sorted(
+            name for name in set(permitted)
+            if isinstance(name, str) and name and checker(name)
+        )[:3]
     except Exception:
         return []
 
@@ -122,7 +107,7 @@ async def _invoke(nexus_agent, name, arguments):
     _check_emergency_stop(nexus_agent)
 
     if name not in _safe_tools(nexus_agent):
-        raise PermissionError("Tool is not in the permitted NEXUS tool set.")
+        raise PermissionError("Tool is not authorized by NEXUS governance.")
 
     # Recheck immediately before crossing into the NEXUS executor.
     _check_emergency_stop(nexus_agent)

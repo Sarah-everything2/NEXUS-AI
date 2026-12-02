@@ -34,6 +34,23 @@ def approve_tool_call(tool_name, arguments):
             "DELETE"
         )
 
+    if tool_name == "github_publish_worktree":
+        args = arguments if isinstance(arguments, dict) else {}
+        print("GITHUB PUBLICATION REVIEW")
+        print("Repository:", f"{args.get('owner', '?')}/{args.get('repo', '?')}")
+        print("Branch:", args.get("branch", "?"))
+        print("Commit:", " ".join(str(args.get("commit_message", "")).split())[:200])
+        paths = args.get("paths", [])
+        if isinstance(paths, list):
+            print("Selected paths:")
+            for item in paths[:100]:
+                print(" -", str(item)[:240])
+        print("Expected remote HEAD:", str(args.get("expected_remote_sha", ""))[:12])
+        return _confirm_interactively(
+            "Type PUBLISH to commit and push these selected files: ",
+            "PUBLISH"
+        )
+
     # All other operations require explicit approval.
     # Never expose argument values: they may contain credentials or private data.
     if isinstance(arguments, dict):

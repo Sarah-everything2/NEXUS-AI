@@ -27,10 +27,9 @@ class FakeNexusAgent:
 class FrameworkGovernanceExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_permitted_read_only_tool_reaches_nexus_executor(self):
         agent = FakeNexusAgent()
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
-            with patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
-                result = await _invoke(agent, "read_file", {"path": "MOCK_ONLY.txt"})
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
+            result = await _invoke(agent, "read_file", {"path": "MOCK_ONLY.txt"})
 
         self.assertEqual(result, "MOCK_READ_ONLY_RESULT")
         agent.use_tool.assert_awaited_once_with(
@@ -40,20 +39,18 @@ class FrameworkGovernanceExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unapproved_tool_never_reaches_executor(self):
         agent = FakeNexusAgent()
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"delete_file"})), \
-             patch("core.agent.get_available_tools", return_value=["delete_file"]):
-            with patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
-                with self.assertRaises(PermissionError):
-                    await _invoke(agent, "delete_file", {"path": "MOCK_ONLY.txt"})
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["delete_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
+            with self.assertRaises(PermissionError):
+                await _invoke(agent, "delete_file", {"path": "MOCK_ONLY.txt"})
         agent.use_tool.assert_not_awaited()
 
     async def test_emergency_stop_blocks_executor(self):
         agent = FakeNexusAgent(stopped=True)
-        with patch("core.agent.AUTONOMOUS_SAFE_TOOLS", frozenset({"read_file"})), \
-             patch("core.agent.get_available_tools", return_value=["read_file"]):
-            with patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
-                with self.assertRaisesRegex(RuntimeError, "stopped"):
-                    await _invoke(agent, "read_file", {"path": "MOCK_ONLY.txt"})
+        with patch("core.tool_governance.get_autonomous_tools", return_value=["read_file"]), \
+             patch("integrations.agents.framework_adapters._autonomy_policy_enabled", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                await _invoke(agent, "read_file", {"path": "MOCK_ONLY.txt"})
         agent.use_tool.assert_not_awaited()
 
     def test_model_builder_rejects_malformed_configuration(self):

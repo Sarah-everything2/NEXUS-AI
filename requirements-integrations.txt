@@ -4,3 +4,4 @@ solders==0.29.0
 PyGithub==2.10.0
 comfy-sdk[realtime]==0.6.0
 websocket-client>=1.8,<2
+comfy-api-proxy==0.1.6

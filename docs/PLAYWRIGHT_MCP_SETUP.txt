@@ -1,0 +1,16 @@
+﻿NEXUS Playwright MCP setup
+==========================
+
+Prerequisite:
+- Install Node.js LTS from https://nodejs.org/
+- Open a new PowerShell window and confirm: node --version; npm --version
+
+Then run:
+  npx @playwright/mcp@latest
+
+NEXUS MCP configuration:
+  config/mcp_servers.json
+
+The Playwright entry is disabled by default.
+Do not share a logged-in browser profile between unrelated agents.
+Use isolated browser sessions and explicit approval for sensitive actions.

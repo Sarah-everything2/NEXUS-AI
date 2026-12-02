@@ -481,3 +481,12 @@ app.include_router(research_router)
 
 from dashboard.auth_routes import router as auth_router
 app.include_router(auth_router)
+
+# NEXUS_EXTERNAL_API_ROUTER
+try:
+    from integrations.external_hub.api import router as nexus_external_router
+    if "app" in globals():
+        app.include_router(nexus_external_router)
+except Exception as nexus_external_route_error:
+    print("NEXUS external API router not attached:", nexus_external_route_error)
+# END_NEXUS_EXTERNAL_API_ROUTER

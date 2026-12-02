@@ -1,98 +1,129 @@
-"""Shared NEXUS CORE tool-governance definitions.
+"""Central risk-based governance for dynamically registered NEXUS tools.
 
-Only bounded, routine operations belong in this autonomous allowlist.
-Consequential actions remain subject to their dedicated approval controls.
+A tool is eligible for autonomous use only when its live registry entry carries
+explicit low-risk metadata, the current account permits it, and the autonomy
+policy and emergency-stop checks all pass. Missing metadata fails closed.
 """
 
-AUTONOMOUS_SAFE_TOOLS = frozenset({
-    "list_files",
-    "read_file",
-    "trend_discovery",
-    "web3_status",
-    "web3_chain_health",
-    "web3_chain_head",
-    "web3_scan_evm_events",
-    "web3_scan_solana_events",
-    "web3_token_market",
-    "trading_calculate_position_size",
-    "trading_score_market_signal",
-    "trading_analyze_wallet_event",
 
-    "signal_commander_discover",
-    "signal_commander_dashboard",
-    "signal_commander_memory",
-    "signal_commander_insights",
-    "signal_commander_report_search",
-    "signal_commander_registry_audit",
-
-    "xmrig_status",
-    "xmrig_health",
-    "xmrig_logs",
-
-    "video_probe",
-    "video_transcribe",
-    "video_detect_highlights",
-    "video_extract_clip",
-    "video_create_vertical_short",
-    "video_create_subtitles",
-    "video_burn_subtitles",
-
-    "youtube_status",
-    "youtube_channel",
-
-    "x_status",
-    "x_account",
-    "x_analytics",
-    "x_search_trends",
-    "x_account_timeline",
-
-    "mt5_get_account",
-    "mt5_get_price",
-    "mt5_get_positions",
-    "mt5_get_history",
-    "mt5_get_strategy_signal",
-})
+_AUTONOMOUS_BLOCKED_CAPABILITY_FRAGMENTS = (
+    "filesystem.write",
+    "filesystem.delete",
+    "financial",
+    "transaction.submit",
+    "wallet.sign",
+    "trade.execute",
+    "order.submit",
+    "process.control",
+    "mining.execute",
+    "credential",
+    "account.modify",
+    "social.publish",
+    "external.write",
+    "contract.write",
+    "mcp.execute",
+    "upload",
+    "deploy",
+)
 
 
-def authorize_autonomous_tool(agent, tool_name):
-    """Fail-closed authorization for every autonomous CORE tool call."""
+def _load_policy():
     import json
     from pathlib import Path
 
-    if tool_name not in AUTONOMOUS_SAFE_TOOLS:
-        return False, "Tool is not authorized for autonomous execution."
-
     policy_path = Path(__file__).resolve().parents[1] / "config" / "autonomy_policy.json"
+    policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict):
+        raise ValueError("Autonomy policy must be an object.")
+    return policy
 
+
+def _authorize_with_policy(agent, tool_name, policy):
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return False, "A valid registered tool name is required."
+
+    from tools.manager import get_available_tools, get_tool_metadata
+
+    if tool_name not in get_available_tools():
+        return False, "Tool is not registered."
+
+    metadata = get_tool_metadata(tool_name)
+    if not isinstance(metadata, dict):
+        return False, "Tool has no explicit governance metadata."
+    if metadata.get("autonomous") is not True:
+        return False, "Tool metadata does not permit autonomous execution."
+    if metadata.get("risk_level") not in {"read_only", "low"}:
+        return False, "Tool risk level is not eligible for autonomous execution."
+    if metadata.get("requires_approval") is not False:
+        return False, "Tool requires human approval."
+
+    capabilities = metadata.get("capabilities")
+    if (
+        not isinstance(capabilities, (tuple, list, set, frozenset))
+        or not capabilities
+        or any(not isinstance(item, str) or not item for item in capabilities)
+    ):
+        return False, "Tool capability metadata is missing or invalid."
+
+    normalized_capabilities = [item.strip().lower() for item in capabilities]
+    if any(
+        fragment in capability
+        for capability in normalized_capabilities
+        for fragment in _AUTONOMOUS_BLOCKED_CAPABILITY_FRAGMENTS
+    ):
+        return False, "Tool metadata declares a consequential capability."
+
+    autonomy = policy.get("autonomy", {})
+    safety = policy.get("safety", {})
+    if not isinstance(autonomy, dict) or not isinstance(safety, dict):
+        return False, "Autonomy safety policy is malformed."
+    if autonomy.get("autonomous_task_execution") is not True:
+        return False, "Autonomous execution is disabled by policy."
+    if safety.get("require_existing_tool_permissions") is not True:
+        return False, "Existing tool permissions are not enforced."
+    if safety.get("automatic_dangerous_tool_execution") is not False:
+        return False, "Dangerous automatic execution is prohibited."
+    if safety.get("require_emergency_stop_check") is not True:
+        return False, "Emergency-stop enforcement is not enabled."
+
+    permission_check = getattr(agent, "_tool_allowed", None)
+    if not callable(permission_check) or permission_check(tool_name) is not True:
+        return False, "Tool permission denied for this account."
+
+    coordinator = getattr(agent, "autonomy", None)
+    stop_check = getattr(coordinator, "_check_stop", None)
+    if not callable(stop_check):
+        return False, "Emergency-stop mechanism is unavailable."
+    stop_check()
+
+    return True, "Authorized by dynamic tool metadata and NEXUS policy."
+
+
+def authorize_autonomous_tool(agent, tool_name):
+    """Authorize one dynamically registered tool using its risk metadata."""
     try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        autonomy = policy.get("autonomy", {})
-        safety = policy.get("safety", {})
-
-        if not autonomy.get("autonomous_task_execution", False):
-            return False, "Autonomous execution is disabled by policy."
-
-        if not safety.get("require_existing_tool_permissions", False):
-            return False, "Existing tool permissions are not enforced."
-
-        if safety.get("automatic_dangerous_tool_execution", True):
-            return False, "Dangerous automatic execution is prohibited."
-
-        if not safety.get("require_emergency_stop_check", False):
-            return False, "Emergency-stop enforcement is not enabled."
-
-        coordinator = getattr(agent, "autonomy", None)
-        stop_check = getattr(coordinator, "_check_stop", None)
-
-        if not callable(stop_check):
-            return False, "Emergency-stop mechanism is unavailable."
-
-        stop_check()
-
-        if not agent._tool_allowed(tool_name):
-            return False, "Tool permission denied for this account."
-
-        return True, "Authorized by shared CORE governance."
-
+        return _authorize_with_policy(agent, tool_name, _load_policy())
     except Exception as exc:
-        return False, f"Autonomous execution blocked: {exc}"
+        return False, f"Autonomous action blocked: {exc}"
+
+
+def get_autonomous_tools(agent):
+    """Return registered tools that pass central governance using one policy read."""
+    try:
+        from tools.manager import get_available_tools
+
+        available = get_available_tools()
+        if not isinstance(available, (list, tuple, set, frozenset)):
+            return []
+        policy = _load_policy()
+        permitted = []
+        for name in sorted(set(available)):
+            try:
+                allowed, _reason = _authorize_with_policy(agent, name, policy)
+            except Exception:
+                continue
+            if allowed is True:
+                permitted.append(name)
+        return permitted
+    except Exception:
+        return []

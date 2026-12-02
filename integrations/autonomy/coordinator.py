@@ -39,9 +39,7 @@ class AutonomousCoordinator:
         return True
 
     async def _execute_existing_tools(self, actions):
-        from core.tool_governance import AUTONOMOUS_SAFE_TOOLS
-
-        safe_tools = set(AUTONOMOUS_SAFE_TOOLS)
+        from core.tool_governance import authorize_autonomous_tool
 
         # Retry only operations that are explicitly safe to repeat.
         retry_safe_tools = {
@@ -78,11 +76,13 @@ class AutonomousCoordinator:
             args = action.get("arguments", {})
             if (
                 not isinstance(tool, str)
-                or tool not in safe_tools
                 or not isinstance(args, dict)
+                or "_autonomous" in args
+                or any(not isinstance(key, str) for key in args)
             ):
                 continue
-            if not self.agent._tool_allowed(tool):
+            allowed, _reason = authorize_autonomous_tool(self.agent, tool)
+            if not allowed:
                 continue
 
             key = (tool, json.dumps(args, sort_keys=True, default=str))
@@ -187,14 +187,14 @@ class AutonomousCoordinator:
         import importlib
 
         module = importlib.import_module("core.agent")
-        safe_tools = set(getattr(module, "AUTONOMOUS_SAFE_TOOLS", ()))
+        from core.tool_governance import get_autonomous_tools
         available = set(module.get_available_tools())
+        permitted = set(get_autonomous_tools(self.agent)) & available
 
         # DSPy is an optional enhancement, never a requirement for autonomy.
         try:
             plan = await self._call(self.agent.dspy_plan, task)
             if isinstance(plan, dict) and isinstance(plan.get("actions"), list):
-                permitted = safe_tools & available
                 actions = []
                 rejected = 0
                 proposed_actions = plan["actions"]
@@ -208,8 +208,8 @@ class AutonomousCoordinator:
                     if (
                         not isinstance(tool, str)
                         or tool not in permitted
-                        or not self.agent._tool_allowed(tool)
                         or not isinstance(arguments, dict)
+                        or "_autonomous" in arguments
                     ):
                         rejected += 1
                         continue
@@ -227,8 +227,8 @@ class AutonomousCoordinator:
             log.warning("DSPy planning unavailable; using standard planner: %s", exc)
 
         permitted = sorted(
-            tool for tool in safe_tools & available
-            if self.agent._tool_allowed(tool)
+            tool for tool in permitted
+            if tool in available
         )
 
         if not permitted:
@@ -301,10 +301,10 @@ Required format:
 
             if (
                 not isinstance(tool, str)
-                or tool not in safe_tools
+                or tool not in permitted
                 or tool not in available
-                or not self.agent._tool_allowed(tool)
                 or not isinstance(arguments, dict)
+                or "_autonomous" in arguments
             ):
                 rejected += 1
                 continue

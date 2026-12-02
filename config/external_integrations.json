@@ -1,0 +1,34 @@
+{
+  "integrations": {
+    "playwright_mcp": {
+      "enabled": false,
+      "requires": "Node.js and npm",
+      "purpose": "Isolated browser automation through MCP"
+    },
+    "spiderfoot": {
+      "enabled": false,
+      "purpose": "Optional authorized OSINT service",
+      "mode": "external_service"
+    },
+    "web3_evm": {
+      "enabled": true,
+      "purpose": "EVM transaction validation and simulation"
+    },
+    "solana": {
+      "enabled": true,
+      "purpose": "Use installed solana and solders packages"
+    },
+    "ccxt": {
+      "enabled": true,
+      "purpose": "Optional exchange adapter; install separately"
+    },
+    "airdrop_tracker": {
+      "enabled": true,
+      "purpose": "Local discovery and eligibility records; no automatic claims"
+    },
+    "mining": {
+      "enabled": true,
+      "purpose": "Existing NEXUS mining registry"
+    }
+  }
+}
