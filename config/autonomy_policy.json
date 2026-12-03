@@ -22,7 +22,7 @@
                    "redact_secrets":  true,
                    "exclude_untrusted_data":  true,
                    "automatic_dangerous_tool_execution":  false,
-                   "automatic_financial_actions":  true,
+                   "automatic_financial_actions":  false,
                    "automatic_production_model_replacement":  false,
                    "preserve_emergency_stop":  true,
                    "audit_all_changes":  true,

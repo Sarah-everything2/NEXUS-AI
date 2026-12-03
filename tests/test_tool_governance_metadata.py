@@ -68,6 +68,19 @@ class ToolGovernanceMetadataTests(unittest.TestCase):
         self.assertFalse(allowed)
         self.assertIn("consequential", reason.lower())
 
+    def test_financial_capability_is_rejected_even_if_policy_flag_is_enabled(self):
+        self.policy["safety"]["automatic_financial_actions"] = True
+        metadata = {
+            **self.metadata,
+            "capabilities": ("financial.transfer",),
+        }
+        with patch("tools.manager.get_available_tools", return_value=["read_file"]), \
+             patch("tools.manager.get_tool_metadata", return_value=metadata), \
+             patch("core.tool_governance._load_policy", return_value=self.policy):
+            allowed, reason = authorize_autonomous_tool(FakeAgent(), "read_file")
+        self.assertFalse(allowed)
+        self.assertIn("consequential", reason.lower())
+
     def test_account_permission_is_required(self):
         agent = FakeAgent(permitted=False)
         with patch("tools.manager.get_available_tools", return_value=["read_file"]), \
