@@ -261,7 +261,7 @@ def token_market(chain, token_address):
         if not isinstance(volume, dict):
             volume = {}
 
-        normalized.append({
+        normalized_pair = {
             "pair_address": _web3_safe_text(pair.get("pairAddress"), 100),
             "dex": _web3_safe_text(pair.get("dexId"), 80),
             "base_token": _web3_safe_text(base_token.get("name"), 100),
@@ -270,7 +270,31 @@ def token_market(chain, token_address):
             "liquidity_usd": _web3_safe_number(liquidity.get("usd")),
             "volume_24h_usd": _web3_safe_number(volume.get("h24")),
             "market_url": _web3_safe_market_url(pair.get("url")),
-        })
+        }
+
+        # price_usd is explicitly USD-denominated, so the evidence quote
+        # asset is USD rather than an assumed pair quote-token denomination.
+        normalized_pair["market_evidence"] = None
+        price = normalized_pair["price_usd"]
+
+        if isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0:
+            from datetime import datetime, timezone
+            from integrations.trading_intelligence.market_data import (
+                normalize_market_observation,
+            )
+
+            normalized_pair["market_evidence"] = normalize_market_observation({
+                "chain": chain,
+                "base_asset": token_address,
+                "quote_asset": "USD",
+                "source": "DexScreener",
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "price": price,
+                "liquidity_usd": normalized_pair["liquidity_usd"],
+                "volume_24h_usd": normalized_pair["volume_24h_usd"],
+            })
+
+        normalized.append(normalized_pair)
 
         if len(normalized) >= 10:
             break

@@ -1,0 +1,1 @@
+"""NEXUS shared intelligence coordination."""

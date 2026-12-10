@@ -1,0 +1,27 @@
+{
+  "enabled": true,
+  "cycle_interval_seconds": 300,
+  "divisions": {
+    "trading": {
+      "enabled": true
+    },
+    "football": {
+      "enabled": true
+    },
+    "aviator": {
+      "enabled": true
+    },
+    "notifications": {
+      "enabled": true
+    },
+    "web3": {
+      "enabled": true
+    },
+    "mt5": {
+      "enabled": true
+    }
+  },
+  "financial_execution": false,
+  "betting_execution": false,
+  "wallet_signing": false
+}

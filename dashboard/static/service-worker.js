@@ -21,6 +21,48 @@ self.addEventListener("activate", event => {
     self.clients.claim();
 });
 
+/* NEXUS_NOTIFICATION_PUSH */
+self.addEventListener("push", event => {
+    let payload = {};
+
+    try {
+        payload = event.data ? event.data.json() : {};
+    } catch (_) {
+        payload = { body: event.data ? event.data.text() : "" };
+    }
+
+    const title = String(payload.title || "NEXUS AI").slice(0, 120);
+    const body = String(payload.message || payload.body || "").slice(0, 1000);
+
+    event.waitUntil(
+        self.registration.showNotification(title, {
+            body,
+            icon: "/pwa-icon.svg",
+            data: { url: "/" }
+        })
+    );
+});
+
+self.addEventListener("notificationclick", event => {
+    event.notification.close();
+
+    event.waitUntil((async () => {
+        const target = new URL("/", self.location.origin).href;
+        const windows = await self.clients.matchAll({
+            type: "window",
+            includeUncontrolled: true
+        });
+
+        for (const client of windows) {
+            if (client.url.startsWith(self.location.origin)) {
+                await client.focus();
+                return;
+            }
+        }
+
+        await self.clients.openWindow(target);
+    })());
+});
 self.addEventListener("fetch", event => {
     const request = event.request;
     const url = new URL(request.url);

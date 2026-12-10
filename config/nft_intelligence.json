@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "provider": "opensea",
+  "monitoring_mode": "read_only",
+  "collections": [],
+  "monitor_floor_price": true,
+  "monitor_volume": true,
+  "monitor_sales": true,
+  "monitor_owners": true,
+  "purchase_execution": false,
+  "sale_execution": false,
+  "wallet_signing": false
+}

@@ -270,6 +270,16 @@ footer {
 
 <main>
 
+<!-- NEXUS_NOTIFICATION_CENTRE -->
+<section id="nexusNotifications" aria-live="polite">
+    <h2>Notification Centre</h2>
+    <div class="card">
+        <p id="notificationSummary">Loading notifications...</p>
+        <button id="notificationRefresh" type="button">Refresh</button>
+        <button id="notificationPush" type="button" hidden>Enable browser notifications</button>
+        <div id="notificationItems"></div>
+    </div>
+</section>
 <h2>System Overview</h2>
 <div class="grid" id="overview">Loading...</div>
 
@@ -446,14 +456,207 @@ document.getElementById("researchButton").addEventListener("click", async () => 
         });
         const data = await r.json();
         if (!r.ok) throw new Error(data.detail || "Search failed");
-        results.innerHTML = data.results.map(x =>
-            `<p><a href="${x.url}" target="_blank" rel="noopener">${x.title}</a><br>${x.snippet || ""}</p>`
-        ).join("");
+        results.replaceChildren();
+
+        for (const item of (data.results || [])) {
+            const row = document.createElement("p");
+            const link = document.createElement("a");
+
+            let safeUrl = null;
+            try {
+                const parsed = new URL(item.url, window.location.origin);
+                if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+                    safeUrl = parsed.href;
+                }
+            } catch (_) {
+                safeUrl = null;
+            }
+
+            if (safeUrl) {
+                link.href = safeUrl;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = String(item.title || "Research result");
+                row.append(link);
+            } else {
+                row.textContent = String(item.title || "Research result");
+            }
+
+            const snippet = document.createElement("span");
+            snippet.textContent = String(item.snippet || "");
+            row.append(document.createElement("br"), snippet);
+            results.append(row);
+        }
         status.textContent = "Found " + data.results.length + " results.";
     } catch (e) {
         status.textContent = e.message;
     }
 });
+async function loadNotifications() {
+    const summary = document.getElementById("notificationSummary");
+    const items = document.getElementById("notificationItems");
+    const pushButton = document.getElementById("notificationPush");
+
+    if (!summary || !items) return;
+
+    try {
+        const response = await fetch("/api/notifications?limit=50", {
+            credentials: "same-origin",
+            headers: { "Accept": "application/json" }
+        });
+
+        if (!response.ok) {
+            throw new Error("Notifications unavailable (" + response.status + ").");
+        }
+
+        const data = await response.json();
+        summary.textContent =
+            "Unread: " + data.unread_count +
+            " | Pending deliveries: " +
+            ((data.delivery_status && data.delivery_status.pending) || 0);
+
+        items.replaceChildren();
+
+        for (const item of data.notifications || []) {
+            const row = document.createElement("div");
+            row.className = "notification-item";
+
+            const heading = document.createElement("h3");
+            heading.textContent = String(item.title || "Notification");
+
+            const message = document.createElement("p");
+            message.textContent = String(item.message || "");
+
+            const timestamp = document.createElement("small");
+            timestamp.textContent = item.created_at
+                ? new Date(item.created_at * 1000).toLocaleString()
+                : "";
+
+            row.append(heading, message, timestamp);
+
+            if (!item.read_at) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Mark as read";
+
+                button.addEventListener("click", async () => {
+                    const csrf = document.cookie.split("; ")
+                        .find(value => value.startsWith("nexus_csrf="))
+                        ?.split("=")[1];
+
+                    const result = await fetch("/api/notifications/read", {
+                        method: "POST",
+                        credentials: "same-origin",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-CSRF-Token": decodeURIComponent(csrf || "")
+                        },
+                        body: JSON.stringify({
+                            notification_id: item.id
+                        })
+                    });
+
+                    if (!result.ok) {
+                        summary.textContent = "Unable to mark notification as read.";
+                        return;
+                    }
+
+                    await loadNotifications();
+                });
+
+                row.append(button);
+            }
+
+            items.append(row);
+        }
+
+        if (!data.notifications || data.notifications.length === 0) {
+            const empty = document.createElement("p");
+            empty.textContent = "No notifications yet.";
+            items.append(empty);
+        }
+
+        if ("serviceWorker" in navigator && "PushManager" in window &&
+            "Notification" in window) {
+            const configResponse = await fetch(
+                "/api/notifications/push/config",
+                { credentials: "same-origin" }
+            );
+
+            if (configResponse.ok) {
+                const config = await configResponse.json();
+                pushButton.hidden = !config.enabled ||
+                    Notification.permission === "granted";
+                pushButton.dataset.publicKey = config.public_key || "";
+            }
+        }
+    } catch (error) {
+        summary.textContent = error.message || "Unable to load notifications.";
+    }
+}
+
+function nexusBase64UrlToBytes(value) {
+    const padding = "=".repeat((4 - value.length % 4) % 4);
+    const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+}
+
+document.getElementById("notificationRefresh")
+    ?.addEventListener("click", loadNotifications);
+
+document.getElementById("notificationPush")
+    ?.addEventListener("click", async event => {
+        const button = event.currentTarget;
+        const summary = document.getElementById("notificationSummary");
+
+        try {
+            const permission = await Notification.requestPermission();
+            if (permission !== "granted") {
+                throw new Error("Browser notification permission was not granted.");
+            }
+
+            const registration = await navigator.serviceWorker.ready;
+            let subscription = await registration.pushManager.getSubscription();
+
+            if (!subscription) {
+                subscription = await registration.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey:
+                        nexusBase64UrlToBytes(button.dataset.publicKey)
+                });
+            }
+
+            const csrf = document.cookie.split("; ")
+                .find(value => value.startsWith("nexus_csrf="))
+                ?.split("=")[1];
+
+            const response = await fetch(
+                "/api/notifications/push/subscriptions",
+                {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-CSRF-Token": decodeURIComponent(csrf || "")
+                    },
+                    body: JSON.stringify({
+                        subscription: subscription.toJSON()
+                    })
+                }
+            );
+
+            if (!response.ok) {
+                throw new Error("Could not register browser subscription.");
+            }
+
+            summary.textContent = "Browser notifications enabled.";
+            button.hidden = true;
+        } catch (error) {
+            summary.textContent = error.message || "Browser push setup failed.";
+        }
+    });
+
+loadNotifications();
 loadDashboard();
 
 </script>
@@ -481,6 +684,9 @@ app.include_router(research_router)
 
 from dashboard.auth_routes import router as auth_router
 app.include_router(auth_router)
+# NEXUS_NOTIFICATION_ROUTER
+from integrations.notifications.api import router as notification_router
+app.include_router(notification_router)
 
 # NEXUS_EXTERNAL_API_ROUTER
 try:

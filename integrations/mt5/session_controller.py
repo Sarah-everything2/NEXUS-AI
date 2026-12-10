@@ -286,11 +286,14 @@ def status():
 
 
 def start_session(daily_approval=False):
+    if daily_approval is not True:
+        raise RuntimeError("Explicit daily approval is required to start trading.")
+
     today = datetime.now().strftime("%Y-%m-%d")
     state = _load_state()
 
     if EMERGENCY_STOP.exists():
-        raise RuntimeError("EMERGENCY STOP ACTIVE. Manual clearance is required before restarting.")
+        raise RuntimeError("EMERGENCY STOP ACTIVE. Manual clearance is required.")
 
     if state.get("date") != today:
         state.update({
@@ -301,15 +304,16 @@ def start_session(daily_approval=False):
             "created_at": datetime.now().isoformat(timespec="seconds"),
         })
         _save_state(state)
+
     if "trading" not in state.get("selected", []):
         raise RuntimeError("Trading is not selected in today's plan.")
 
     _load_safety()
-
     ensure_bridge()
 
     if not PYTHON.is_file():
         raise RuntimeError(f"Bridge Python not found: {PYTHON}")
+
     for module in (MONITOR_MODULE, WORKER_MODULE):
         module_file = BRIDGE / (module.replace(".", "\\") + ".py")
         if not module_file.is_file():
@@ -320,15 +324,36 @@ def start_session(daily_approval=False):
             raise RuntimeError(f"{name.title()} already appears to be running.")
 
     LOGS.mkdir(parents=True, exist_ok=True)
-    MONITOR_STOP.unlink(missing_ok=True)
-    WORKER_STOP.unlink(missing_ok=True)
 
-    state.update({
-        "approved": True,
-        "approved_at": datetime.now().isoformat(timespec="seconds"),
-        "status": "STARTING",
-    })
-    _save_state(state)
+    import sys
+    bridge_path = str(BRIDGE)
+    if bridge_path not in sys.path:
+        sys.path.insert(0, bridge_path)
+
+    from strategy.session_security import (
+        execution_lock,
+        issue_session_authorization,
+        revoke_session_authorization,
+    )
+
+    # Authorize only after all preflight checks, and serialize with execution.
+    with execution_lock():
+        if EMERGENCY_STOP.exists():
+            raise RuntimeError("Emergency stop became active during startup.")
+        MONITOR_STOP.unlink(missing_ok=True)
+        WORKER_STOP.unlink(missing_ok=True)
+        authorization = issue_session_authorization("demo")
+        if not isinstance(authorization, dict) or authorization.get("mode") != "demo":
+            revoke_session_authorization()
+            raise RuntimeError("Demo session authorization was not issued correctly.")
+
+        state.update({
+            "approved": True,
+            "approved_at": datetime.now().isoformat(timespec="seconds"),
+            "authorization_expires_at": authorization.get("expires_at"),
+            "status": "STARTING",
+        })
+        _save_state(state)
 
     launched = {}
     try:
@@ -337,8 +362,7 @@ def start_session(daily_approval=False):
             ("worker", WORKER_MODULE),
         ):
             log_path = LOGS / f"mt5_{name}.log"
-            log_handle = log_path.open("a", encoding="utf-8")
-            try:
+            with log_path.open("a", encoding="utf-8") as log_handle:
                 proc = subprocess.Popen(
                     [str(PYTHON), "-m", module],
                     cwd=str(BRIDGE),
@@ -347,17 +371,18 @@ def start_session(daily_approval=False):
                     stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
                 )
-            finally:
-                log_handle.close()
+
             launched[name] = proc
             time.sleep(1)
             if proc.poll() is not None:
                 raise RuntimeError(
                     f"{name.title()} exited during startup. Check {log_path}"
                 )
+
     except Exception:
         MONITOR_STOP.touch()
         WORKER_STOP.touch()
+
         for proc in launched.values():
             if proc.poll() is None:
                 proc.terminate()
@@ -365,26 +390,39 @@ def start_session(daily_approval=False):
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+
+        revoke_error = None
+        try:
+            with execution_lock():
+                revoke_session_authorization()
+        except Exception as exc:
+            revoke_error = f"{type(exc).__name__}: {exc}"
+            # Fail closed if signed authorization could not be revoked.
+            EMERGENCY_STOP.touch()
+
         state.update({
             "approved": False,
             "status": "START FAILED",
             "startup_error_at": datetime.now().isoformat(timespec="seconds"),
         })
+        if revoke_error:
+            state["authorization_revoke_error"] = revoke_error
         _save_state(state)
         raise
 
     _processes.update(launched)
     state.update({
         "approved": True,
-        "approved_at": datetime.now().isoformat(timespec="seconds"),
         "status": "RUNNING",
         "monitor_pid": launched["monitor"].pid,
         "worker_pid": launched["worker"].pid,
         "started_at": datetime.now().isoformat(timespec="seconds"),
     })
     _save_state(state)
-    print("Session processes launched. Check /trading-status and worker logs.")
-    print("The worker must independently verify the Headway-Demo account.")
+
+    print("Demo session processes launched.")
+    print("Worker and API must independently verify signed demo authorization.")
+    print("Live-account execution remains disabled.")
     return state
 
 
@@ -431,18 +469,62 @@ def audit_emergency_event(event, state):
 
 
 def emergency_stop():
-    state = _load_state()
+    # Signal immediately; never wait for the execution lock before stopping.
     EMERGENCY_STOP.touch()
     MONITOR_STOP.touch()
     WORKER_STOP.touch()
+
+    state = _load_state()
+    lock_acquired = False
+    authorization_revoked = False
+    lock_error = None
+
+    try:
+        import sys
+
+        bridge_path = str(BRIDGE)
+        if bridge_path not in sys.path:
+            sys.path.insert(0, bridge_path)
+
+        from strategy.session_security import (
+            execution_lock,
+            revoke_session_authorization,
+        )
+
+        with execution_lock():
+            lock_acquired = True
+            revoke_session_authorization()
+            authorization_revoked = True
+
+    except Exception as exc:
+        lock_error = f"{type(exc).__name__}: {exc}"
+
     state.update({
         "approved": False,
         "status": "EMERGENCY STOP",
         "emergency_stop_at": datetime.now().isoformat(timespec="seconds"),
+        "execution_lock_acquired": lock_acquired,
+        "authorization_revoked": authorization_revoked,
     })
+
+    if lock_error:
+        state["emergency_stop_lock_error"] = lock_error
+
     _save_state(state)
     audit_emergency_event("EMERGENCY_STOP_ACTIVATED", state)
-    print("EMERGENCY STOP ACTIVE: Approval revoked; trading processes signalled to stop.")
+
+    if lock_acquired and authorization_revoked:
+        print(
+            "EMERGENCY STOP ACTIVE: stop flags set and "
+            "session authorization revoked."
+        )
+    else:
+        print(
+            "EMERGENCY STOP SIGNALLED: stop flags are set, but "
+            "authorization revocation could not be confirmed. "
+            f"Lock error: {lock_error}"
+        )
+
     return state
 
 def clear_emergency_stop():
@@ -462,7 +544,18 @@ def clear_emergency_stop():
         print("Emergency stop is already clear.")
         return state
 
-    EMERGENCY_STOP.unlink()
+    import sys
+    bridge_path = str(BRIDGE)
+    if bridge_path not in sys.path:
+        sys.path.insert(0, bridge_path)
+
+    from strategy.session_security import execution_lock, revoke_session_authorization
+
+    # Revoke first; only then clear the emergency flag.
+    with execution_lock():
+        revoke_session_authorization()
+        EMERGENCY_STOP.unlink(missing_ok=True)
+
     state.update({
         "approved": False,
         "status": "EMERGENCY STOP CLEARED - APPROVAL REQUIRED",
@@ -470,12 +563,14 @@ def clear_emergency_stop():
     })
     _save_state(state)
     audit_emergency_event("EMERGENCY_STOP_CLEARED", state)
-    print("PASS: Emergency stop cleared. A new daily approval is still required.")
+    print("Emergency stop cleared. A new explicit daily approval is required.")
     return state
 
 
 def stop_session():
     state = _load_state()
+
+    # Signal workers before waiting for the shared execution lock.
     MONITOR_STOP.touch()
     WORKER_STOP.touch()
     state["approved"] = False
@@ -483,13 +578,37 @@ def stop_session():
     state["stop_requested_at"] = datetime.now().isoformat(timespec="seconds")
     _save_state(state)
 
+    import sys
+    bridge_path = str(BRIDGE)
+    if bridge_path not in sys.path:
+        sys.path.insert(0, bridge_path)
+
+    revoke_error = None
+    try:
+        from strategy.session_security import execution_lock, revoke_session_authorization
+        with execution_lock():
+            revoke_session_authorization()
+    except Exception as exc:
+        revoke_error = f"{type(exc).__name__}: {exc}"
+        # API authorization checks this flag even if lock/revocation fails.
+        EMERGENCY_STOP.touch()
+
+    if revoke_error:
+        state["authorization_revoke_error"] = revoke_error
+        state["status"] = "STOP REQUESTED - EMERGENCY STOP REQUIRED"
+        _save_state(state)
+        print("WARNING: Authorization revocation failed; emergency stop flag was set.")
+        print(revoke_error)
+
     print("Stop requested. Waiting for monitor and worker...")
     deadline = time.monotonic() + 35
+
     while time.monotonic() < deadline:
         running = [
             name for name in ("monitor", "worker")
             if _pid_running(state.get(f"{name}_pid"))
         ]
+
         if not running:
             bridge_stopped = stop_owned_bridge(state)
             state["status"] = (
@@ -498,12 +617,13 @@ def stop_session():
             )
             state["stopped_at"] = datetime.now().isoformat(timespec="seconds")
             _save_state(state)
-            print("PASS: Monitor and worker exited. Daily approval revoked.")
+            print("Monitor and worker have exited.")
             return state
+
         time.sleep(1)
 
     state["status"] = "STOP TIMEOUT"
     _save_state(state)
     print("WARNING: Still running:", ", ".join(running))
-    print("Daily approval remains revoked; worker order-submission guard remains active.")
+    print("Authorization has been revoked, or emergency stop has been signalled.")
     return state

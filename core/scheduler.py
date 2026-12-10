@@ -280,6 +280,39 @@ def schedule_video_publication_monitor(interval_seconds=180):
         replace_existing=True
     )
 
+
+async def _run_nexus_intelligence():
+    """Run the shared, non-executing NEXUS intelligence cycle."""
+    import asyncio
+
+    try:
+        from integrations.nexus_intelligence.coordinator import (
+            run_intelligence_cycle
+        )
+
+        return await asyncio.to_thread(run_intelligence_cycle)
+
+    except Exception as exc:
+        print("[NEXUS INTELLIGENCE]", type(exc).__name__)
+        return {"status": "ERROR", "error": type(exc).__name__}
+
+
+def schedule_nexus_intelligence(interval_seconds=300):
+    """Register the shared intelligence health and coordination cycle."""
+    if scheduler.get_job("nexus_shared_intelligence"):
+        return
+
+    scheduler.add_job(
+        _run_nexus_intelligence,
+        "interval",
+        seconds=max(60, int(interval_seconds)),
+        id="nexus_shared_intelligence",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True
+    )
+
+
 def start_scheduler():
     initialize()
 
@@ -290,6 +323,7 @@ def start_scheduler():
     schedule_video_autopilot()
     schedule_video_publisher()
     schedule_video_publication_monitor()
+    schedule_nexus_intelligence()
 
     with sqlite3.connect(DB_PATH) as connection:
         rows = connection.execute("""
