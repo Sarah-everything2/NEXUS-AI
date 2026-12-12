@@ -57,7 +57,7 @@ CHAINS = _ProviderAwareChains(CHAINS)
 
 FALLBACK_RPC_AFTER_403 = {
     "ethereum": "https://ethereum-rpc.publicnode.com",
-    "base": "https://mainnet.base.org",
+    "base": "https://base-rpc.publicnode.com",
 }
 
 DEXSCREENER_TOKEN_URL = "https://api.dexscreener.com/latest/dex/tokens/"
@@ -127,16 +127,15 @@ def chain_health(chain):
     try:
         result = _bounded_request("POST", config["rpc"], json_body=payload)
 
-    except Web3ProviderError as exc:
-        # Only retry Ethereum/Base when the configured provider explicitly
-        # rejects the request with HTTP 403. Never retry arbitrary failures.
+    except Web3ProviderError:
+        # eth_chainId is a bounded, read-only request. For Ethereum/Base,
+        # retry the public RPC after a configured-provider failure.
         fallback = FALLBACK_RPC_AFTER_403.get(chain)
-
-        if fallback is None or "HTTP 403" not in str(exc):
+        if not fallback:
             raise
 
         result = _bounded_request("POST", fallback, json_body=payload)
-        provider_used = "public_fallback_after_403"
+        provider_used = "public_fallback_after_provider_error"
 
     if not isinstance(result, dict) or result.get("error") or result.get("id") != 1:
         raise Web3ProviderError("Chain RPC did not return a valid health response.")

@@ -48,5 +48,34 @@ class ExecutionAuthorizationTests(unittest.TestCase):
             )
 
 
+    def test_missing_emergency_stop_state_is_denied(self):
+        with self.assertRaises(gate.ExecutionAuthorizationError):
+            gate.authorize_transaction(
+                wallet_id="w1", chain="ethereum", asset="ETH", venue="dex",
+                notional_usd="1", daily_loss_usd="0", total_exposure_usd="0",
+                slippage_bps=1, simulation_passed=True, chain_id_verified=True,
+            )
+
+    def test_non_boolean_emergency_stop_state_is_denied(self):
+        for value in (None, 0, 1, "false"):
+            with self.subTest(value=value):
+                with self.assertRaises(gate.ExecutionAuthorizationError):
+                    gate.authorize_transaction(
+                        wallet_id="w1", chain="ethereum", asset="ETH", venue="dex",
+                        notional_usd="1", daily_loss_usd="0", total_exposure_usd="0",
+                        slippage_bps=1, simulation_passed=True,
+                        chain_id_verified=True, emergency_stop_active=value,
+                    )
+
+    def test_active_emergency_stop_is_denied(self):
+        with self.assertRaises(gate.ExecutionAuthorizationError):
+            gate.authorize_transaction(
+                wallet_id="w1", chain="ethereum", asset="ETH", venue="dex",
+                notional_usd="1", daily_loss_usd="0", total_exposure_usd="0",
+                slippage_bps=1, simulation_passed=True, chain_id_verified=True,
+                emergency_stop_active=True,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

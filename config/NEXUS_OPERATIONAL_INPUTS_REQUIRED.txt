@@ -1,0 +1,40 @@
+NEXUS-AI OPERATIONAL INPUTS
+
+TRADING
+- Add genuine chain/token addresses under divisions.trading.tokens.
+- Add real launch evidence under divisions.trading.launch_datasets.
+
+NFT
+- Add OpenSea collection slugs under divisions.nft.collections.
+- Configure OPENSEA_API_KEY in the environment.
+
+FOOTBALL
+- ESPN scoreboard monitoring is connected.
+- Supply a historical completed-fixture dataset for backtesting.
+
+AVIATOR
+- Supply a genuine CSV or JSON history file.
+- Set divisions.aviator.history_file to its project-relative path.
+
+WEB3
+- Ethereum/Base Ankr currently return HTTP 403 and fall back.
+- Resolve the Ankr account/endpoint permission before relying on it.
+- Solana uses the configured Alchemy provider.
+
+MT5
+- Assessment account remains protected.
+- Supply the local bridge endpoint for read-only readiness monitoring.
+- Do not enable live execution for readiness testing.
+
+SECURITY
+- Register only assets and domains you own or are explicitly authorized to test.
+
+NOTIFICATIONS
+- Dashboard channel is the safe default.
+- External delivery remains disabled until configured and tested.
+
+MINING
+- Monitoring only. No miner is started by this configuration.
+
+ALL FINANCIAL, BETTING, WALLET, NFT PURCHASE/SALE,
+AIRDROP CLAIM AND MINER START EXECUTION FLAGS REMAIN FALSE.

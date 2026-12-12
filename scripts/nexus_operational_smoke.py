@@ -1,6 +1,7 @@
 ﻿import importlib
 import inspect
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-ROOT = Path.cwd()
+ROOT = Path(__file__).resolve().parents[1]
 results = []
 
 def record(name, passed, detail=""):
@@ -191,10 +192,62 @@ if scheduler:
 
 print("\n========== 5. READ-ONLY OPERATIONAL BOUNDARY ==========")
 
-record("Smoke test does not initiate network requests", True)
-record("Smoke test does not submit trades or orders", True)
-record("Smoke test does not sign wallet transactions", True)
-record("Smoke test does not send external notifications", True)
+import ast
+
+smoke_source = path.read_text(encoding="utf-8")
+smoke_tree = ast.parse(smoke_source)
+
+def called_names(tree):
+    names = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            parts = []
+            current = node.func
+            while isinstance(current, ast.Attribute):
+                parts.append(current.attr)
+                current = current.value
+            if isinstance(current, ast.Name):
+                parts.append(current.id)
+            names.append(".".join(reversed(parts)).lower())
+    return names
+
+calls = called_names(smoke_tree)
+
+def prohibited_call_check(label, patterns):
+    matches = sorted({
+        name for name in calls
+        if any(re.search(pattern, name) for pattern in patterns)
+    })
+    record(
+        label,
+        not matches,
+        "No matching direct call sites in smoke-test source"
+        if not matches else "Prohibited call sites: " + ", ".join(matches)
+    )
+
+prohibited_call_check(
+    "Smoke harness contains no direct network calls",
+    [r"requests\.", r"httpx\.", r"urllib\.", r"socket\.",
+     r"aiohttp\.", r"websocket", r"\.connect$"]
+)
+
+prohibited_call_check(
+    "Smoke harness contains no trade or order submission calls",
+    [r"submit_order", r"place_order", r"execute_trade",
+     r"send_order", r"start_worker", r"start_session"]
+)
+
+prohibited_call_check(
+    "Smoke harness contains no wallet-signing calls",
+    [r"sign_transaction", r"sign_and_send", r"wallet_sign",
+     r"send_raw_transaction"]
+)
+
+prohibited_call_check(
+    "Smoke harness contains no external notification dispatch calls",
+    [r"dispatch_once", r"send_telegram", r"send_discord",
+     r"send_email", r"send_webhook", r"external_dispatch"]
+)
 
 print("\n========== 6. FINAL RESULT ==========")
 

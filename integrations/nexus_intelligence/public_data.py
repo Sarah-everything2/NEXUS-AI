@@ -1,4 +1,4 @@
-﻿"""NEXUS-AI consolidated read-only public-data integration."""
+"""NEXUS-AI consolidated read-only public-data integration."""
 
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ def fetch_football_fixtures(league="england", date=None):
             "dates": parsed.strftime("%Y%m%d")
         })
 
-    payload = _get_json(url)
+    payload = _get_json(url, timeout=10, retries=1)
     records = []
 
     for event in payload.get("events", []):
@@ -280,7 +280,13 @@ def run_football_cycle(league="england", date=None):
     except Exception as exc:
         result.update({
             "status": "DEGRADED",
-            "error": str(exc),
+            "error": "Football provider unavailable or returned invalid data.",
+            "error_type": type(exc).__name__,
+            "provider_timeout_seconds": 10,
+            "fixtures_received": 0,
+            "completed_fixtures": 0,
+            "historical_matches_validated": 0,
+            "upcoming_fixtures": [],
         })
 
     _save("football_public_data.json", result)

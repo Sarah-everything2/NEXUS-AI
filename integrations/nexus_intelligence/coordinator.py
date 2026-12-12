@@ -430,35 +430,109 @@ def web3_workflow():
     }
 
 def mt5_workflow():
+    """Read-only MT5 assessment monitoring; never starts trading workers."""
     from integrations.mt5 import client
     from integrations.mt5 import session_controller
 
-    bridge_online = session_controller.bridge_healthy()
-    session_state = session_controller.status()
+    config = read_json(CONFIG, {})
+    divisions = config.get("divisions", {}) if isinstance(config, dict) else {}
+    settings = divisions.get("mt5", {}) if isinstance(divisions, dict) else {}
 
     result = {
         "workflow": "mt5_read_only_account_monitoring",
-        "bridge_online": bridge_online,
-        "session_state": session_state,
         "trading_execution": False,
         "live_execution": False,
+        "worker_start_called": False,
+        "session_start_called": False,
+        "assessment_account": settings.get("assessment_account") is True,
+        "monitoring_only": settings.get("monitoring_only") is True,
+        "bridge_auto_started": False,
     }
 
-    if not bridge_online:
-        result["status"] = "DEGRADED"
-        result["message"] = "MT5 local bridge is offline. No bridge or worker was started."
+    if settings.get("enabled") is not True:
+        result.update({
+            "status": "DISABLED",
+            "message": "MT5 division is disabled in NEXUS configuration.",
+        })
         return result
 
-    account = call_async(client.get_account)
-    positions = call_async(client.get_positions)
+    if not result["assessment_account"] or not result["monitoring_only"]:
+        result.update({
+            "status": "BLOCKED",
+            "message": "Automatic MT5 monitoring requires assessment_account and monitoring_only.",
+        })
+        return result
 
-    result["account"] = account
-    result["positions"] = positions
+    bridge_online = session_controller.bridge_healthy()
 
-    if account.get("status") != "SUCCESS" or positions.get("status") != "SUCCESS":
-        result["status"] = "DEGRADED"
-    else:
-        result["status"] = "MONITORING"
+    if not bridge_online:
+        emergency_file = getattr(session_controller, "EMERGENCY_STOP", None)
+        emergency_active = bool(emergency_file and emergency_file.exists())
+
+        if emergency_active:
+            result.update({
+                "status": "DEGRADED",
+                "message": "MT5 emergency stop is active. API startup was not attempted.",
+            })
+            return result
+
+        if settings.get("auto_start_read_only_bridge") is True:
+            try:
+                session_controller.start_bridge_server()
+                result["bridge_auto_started"] = True
+                bridge_online = session_controller.bridge_healthy()
+            except Exception as exc:
+                result.update({
+                    "status": "DEGRADED",
+                    "message": "Read-only MT5 API startup failed.",
+                    "startup_error": f"{type(exc).__name__}: {exc}",
+                    "bridge_online": False,
+                })
+                return result
+
+    result["bridge_online"] = bridge_online
+
+    try:
+        result["session_state"] = session_controller.status()
+    except Exception as exc:
+        result["session_state_error"] = f"{type(exc).__name__}: {exc}"
+
+    if not bridge_online:
+        result.update({
+            "status": "DEGRADED",
+            "message": "MT5 API is offline. No trading session or worker was started.",
+        })
+        return result
+
+    try:
+        account = call_async(client.get_account)
+        positions = call_async(client.get_positions)
+
+        result["account"] = account
+        result["positions"] = positions
+
+        if (
+            not isinstance(account, dict)
+            or not isinstance(positions, dict)
+            or account.get("status") != "SUCCESS"
+            or positions.get("status") != "SUCCESS"
+        ):
+            result.update({
+                "status": "DEGRADED",
+                "message": "MT5 API is online, but account or position retrieval failed.",
+            })
+        else:
+            result.update({
+                "status": "MONITORING",
+                "message": "Assessment account and positions retrieved in read-only mode.",
+            })
+
+    except Exception as exc:
+        result.update({
+            "status": "DEGRADED",
+            "message": "Read-only MT5 account monitoring failed.",
+            "monitoring_error": f"{type(exc).__name__}: {exc}",
+        })
 
     return result
 
@@ -568,27 +642,42 @@ def mining_workflow():
 
 
 def notification_workflow():
-    module = import_module("integrations.notifications.dispatcher")
-    dispatch = getattr(module, "dispatch_once", None)
+    try:
+        from integrations.nexus_intelligence.notification_bridge import run_once
 
-    return {
-        "status": "MONITORING" if callable(dispatch) else "DEGRADED",
-        "workflow": "notification_dispatcher_readiness",
-        "dispatcher_available": callable(dispatch),
-        "external_messages_sent": 0,
-    }
+        result = run_once()
+        return {
+            **result,
+            "workflow": "nexus_dashboard_notification_integration",
+            "dispatcher_available": True,
+            "external_delivery_enabled": False,
+            "external_messages_sent": 0,
+        }
+    except Exception as exc:
+        return {
+            "status": "DEGRADED",
+            "workflow": "nexus_dashboard_notification_integration",
+            "dispatcher_available": False,
+            "external_delivery_enabled": False,
+            "external_messages_sent": 0,
+            "error": f"{type(exc).__name__}: notification integration failed",
+        }
 
+
+
+
+# Central registry connecting each division to its existing workflow.
 SAFE_WORKFLOWS = {
     "trading": trading_workflow,
     "nft": nft_workflow,
     "football": football_workflow,
     "aviator": aviator_workflow,
+    "notifications": notification_workflow,
     "web3": web3_workflow,
     "mt5": mt5_workflow,
     "airdrop": airdrop_workflow,
     "security": security_workflow,
     "mining": mining_workflow,
-    "notifications": notification_workflow,
 }
 
 def inspect_divisions():
@@ -724,5 +813,305 @@ def run_intelligence_cycle():
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+    return report
+
+# NEXUS_CONSOLIDATED_RELIABILITY_LAYER_V1
+
+import json as _nx_json
+import os as _nx_os
+import time as _nx_time
+import uuid as _nx_uuid
+from datetime import datetime as _nx_datetime, timezone as _nx_timezone
+
+_NX_DIR = ROOT / "reports" / "intelligence"
+_NX_AUDIT = _NX_DIR / "workflow_audit.jsonl"
+_NX_EVENTS = _NX_DIR / "notification_events.jsonl"
+_NX_HEALTH = _NX_DIR / "division_health.json"
+
+_NX_DENIED = (
+    "financial_execution",
+    "betting_execution",
+    "wallet_signing",
+    "live_mt5_execution",
+    "nft_purchase_execution",
+    "nft_sale_execution",
+    "airdrop_claim_execution",
+    "miner_start_execution",
+)
+
+def _nx_now():
+    return _nx_datetime.now(_nx_timezone.utc).isoformat()
+
+def _nx_append(path, data):
+    _NX_DIR.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(_nx_json.dumps(data, default=str) + "\n")
+        handle.flush()
+        _nx_os.fsync(handle.fileno())
+
+def _nx_audit(division, event, status, details=None):
+    _nx_append(_NX_AUDIT, {
+        "id": str(_nx_uuid.uuid4()),
+        "timestamp": _nx_now(),
+        "division": division,
+        "event": event,
+        "status": status,
+        "details": details or {},
+    })
+
+def _nx_event(division, status, details=None):
+    _nx_append(_NX_EVENTS, {
+        "id": str(_nx_uuid.uuid4()),
+        "timestamp": _nx_now(),
+        "division": division,
+        "event": "WORKFLOW_STATUS",
+        "status": status,
+        "details": details or {},
+        "delivery_status": "QUEUED",
+        "external_delivery": False,
+    })
+
+def _nx_atomic_json_write(path, data):
+    """Persist JSON atomically without failing a completed workflow cycle."""
+    temporary = path.with_name(path.name + ".nexus-tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(
+            _nx_json.dumps(data, indent=2, default=str),
+            encoding="utf-8",
+        )
+        _nx_os.replace(temporary, path)
+        return None
+    except Exception as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {
+            "operation": "atomic_json_write",
+            "path": path.name,
+            "error_type": type(exc).__name__,
+            "message": str(exc)[:300],
+        }
+
+
+def _nx_record_safely(writer, *args):
+    """Record reliability metadata without replaying a completed workflow."""
+    try:
+        writer(*args)
+        return None
+    except Exception as exc:
+        return {
+            "operation": getattr(writer, "__name__", "reliability_write"),
+            "error_type": type(exc).__name__,
+            "message": str(exc)[:500],
+        }
+
+
+def _nx_wrap(name, function):
+    """Execute a workflow with opt-in retries and independent audit handling."""
+    def execute():
+        retry_safe = getattr(function, "_nexus_retry_safe", False) is True
+        max_attempts = 3 if retry_safe else 1
+        last_error = None
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                result = function()
+                if not isinstance(result, dict):
+                    raise RuntimeError(
+                        "Workflow returned a non-dictionary result."
+                    )
+            except Exception as exc:
+                last_error = exc
+
+                warning = _nx_record_safely(
+                    _nx_audit,
+                    name,
+                    "WORKFLOW_ATTEMPT_FAILED",
+                    "RETRYING" if attempt < max_attempts else "FAILED",
+                    {
+                        "attempt": attempt,
+                        "retry_safe": retry_safe,
+                        "error": type(exc).__name__,
+                        "message": str(exc)[:500],
+                    },
+                )
+
+                if attempt < max_attempts:
+                    _nx_time.sleep(attempt)
+                    continue
+
+                _nx_record_safely(
+                    _nx_event,
+                    name,
+                    "FAILED",
+                    {
+                        "error": type(last_error).__name__,
+                        "message": str(last_error)[:500],
+                    },
+                )
+                raise last_error
+
+            # The workflow has succeeded. Nothing below this point may
+            # cause it to execute again.
+            status = result.get("status", "UNKNOWN")
+            warnings = []
+
+            audit_warning = _nx_record_safely(
+                _nx_audit,
+                name,
+                "WORKFLOW_COMPLETED",
+                status,
+                {"attempt": attempt},
+            )
+            if audit_warning:
+                warnings.append(audit_warning)
+
+            event_warning = _nx_record_safely(
+                _nx_event,
+                name,
+                status,
+                {"workflow": result.get("workflow", name)},
+            )
+            if event_warning:
+                warnings.append(event_warning)
+
+            if warnings:
+                result["reliability_warnings"] = warnings
+                result["audit_persistence_degraded"] = True
+
+            return result
+
+        raise last_error
+
+    execute.__name__ = function.__name__
+    execute.__doc__ = function.__doc__
+    return execute
+
+# Preserve all existing workflow implementations.
+for _nx_name, _nx_function in list(SAFE_WORKFLOWS.items()):
+    SAFE_WORKFLOWS[_nx_name] = _nx_wrap(_nx_name, _nx_function)
+
+_NX_ORIGINAL_CYCLE = run_intelligence_cycle
+
+def run_intelligence_cycle():
+    cycle_warnings = []
+
+    start_warning = _nx_record_safely(
+        _nx_audit, "nexus_core", "CYCLE_STARTED", "RUNNING"
+    )
+    if start_warning:
+        cycle_warnings.append(start_warning)
+
+    report = _NX_ORIGINAL_CYCLE()
+
+    if not isinstance(report, dict):
+        raise RuntimeError("Invalid intelligence cycle report.")
+
+    divisions = report.get("divisions", {})
+    health = {}
+
+    for name, result in divisions.items():
+        if not isinstance(result, dict):
+            continue
+
+        status = result.get("status", "UNKNOWN")
+
+        health[name] = {
+            "status": status,
+            "healthy": status in ("HEALTHY", "MONITORING"),
+            "workflow_executed": result.get("workflow_executed", False),
+            "last_run": result.get("last_run"),
+        }
+
+    permissions = report.setdefault("permissions", {})
+
+    for flag in _NX_DENIED:
+        permissions[flag] = False
+        report[flag] = False
+
+    report.update({
+        "financial_execution": False,
+        "betting_execution": False,
+        "wallet_signing": False,
+        "live_mt5_execution": False,
+        "nft_transactions": False,
+        "airdrop_claims_submitted": 0,
+        "miner_start_called": False,
+    })
+
+    healthy = sum(x["healthy"] for x in health.values())
+    degraded = sum(
+        x["status"] in ("DEGRADED", "FAILED")
+        for x in health.values()
+    )
+    needs_input = sum(
+        x["status"] == "NEEDS_INPUT"
+        for x in health.values()
+    )
+
+    report["health_summary"] = {
+        "total_divisions": len(health),
+        "healthy": healthy,
+        "degraded": degraded,
+        "needs_input": needs_input,
+    }
+
+    report["reliability"] = {
+        "enabled": True,
+        "timestamp": _nx_now(),
+        "retry_attempts": 1,
+        "max_retry_attempts": 3,
+        "retry_policy": "Retries require an explicit retry-safe workflow marker.",
+        "audit_logging": True,
+        "notification_event_queue": True,
+        "external_delivery_enabled": False,
+        "health_checks": health,
+    }
+
+    persistence_warnings = []
+
+    health_warning = _nx_atomic_json_write(
+        _NX_HEALTH,
+        {
+            "timestamp": _nx_now(),
+            "overall_status": report.get("overall_status"),
+            "summary": report["health_summary"],
+            "divisions": health,
+        },
+    )
+    if health_warning:
+        persistence_warnings.append(health_warning)
+
+    report_path = _NX_DIR / "latest_intelligence_status.json"
+    report_warning = _nx_atomic_json_write(report_path, report)
+    if report_warning:
+        persistence_warnings.append(report_warning)
+
+    completion_warning = _nx_record_safely(
+        _nx_audit,
+        "nexus_core",
+        "CYCLE_COMPLETED",
+        report.get("overall_status", "UNKNOWN"),
+        report["health_summary"],
+    )
+    if completion_warning:
+        cycle_warnings.append(completion_warning)
+
+    if cycle_warnings:
+        report["reliability"]["audit_persistence_degraded"] = True
+        report["reliability"]["warnings"] = cycle_warnings
+
+    if persistence_warnings:
+        report["reliability"]["report_persistence_degraded"] = True
+        report["reliability"].setdefault("warnings", []).extend(
+            persistence_warnings
+        )
+        report["reliability"]["persistence_warnings"] = persistence_warnings
+
+        # Best-effort second write; a failure must not fail the cycle.
+        _nx_atomic_json_write(report_path, report)
 
     return report

@@ -3,25 +3,79 @@
   "cycle_interval_seconds": 300,
   "divisions": {
     "trading": {
-      "enabled": true
+      "enabled": true,
+      "tokens": [],
+      "launch_datasets": [],
+      "max_tokens_per_cycle": 50,
+      "analysis_only": true
     },
     "football": {
-      "enabled": true
+      "enabled": true,
+      "provider": "espn",
+      "league": "england",
+      "historical_data_file": ""
     },
     "aviator": {
-      "enabled": true
+      "enabled": true,
+      "platform": "sportybet",
+      "history_file": "",
+      "game_id": "aviator"
     },
     "notifications": {
-      "enabled": true
+      "enabled": true,
+      "channels": [
+        "dashboard"
+      ],
+      "external_delivery_enabled": false
     },
     "web3": {
-      "enabled": true
+      "enabled": true,
+      "monitoring_only": true
     },
     "mt5": {
-      "enabled": true
+      "enabled": true,
+      "bridge_url": "",
+      "assessment_account": true,
+      "monitoring_only": true,
+      "auto_start_read_only_bridge": true
+    },
+    "nft": {
+      "enabled": true,
+      "collections": [],
+      "provider": "opensea",
+      "monitoring_mode": "read_only",
+      "monitor_floor_price": true,
+      "monitor_volume": true,
+      "monitor_sales": true,
+      "monitor_owners": true
+    },
+    "airdrop": {
+      "enabled": true,
+      "monitoring_only": true,
+      "claim_execution": false
+    },
+    "security": {
+      "enabled": true,
+      "authorized_assets": [],
+      "authorized_domains": [],
+      "active_scanning": false
+    },
+    "mining": {
+      "enabled": true,
+      "monitoring_only": true,
+      "max_cpu_percent": 75,
+      "max_temperature_c": 80,
+      "max_restarts_per_hour": 3,
+      "max_ram_gb": 1.5,
+      "miner_start_execution": false
     }
   },
   "financial_execution": false,
   "betting_execution": false,
-  "wallet_signing": false
+  "wallet_signing": false,
+  "live_mt5_execution": false,
+  "nft_purchase_execution": false,
+  "nft_sale_execution": false,
+  "airdrop_claim_execution": false,
+  "miner_start_execution": false
 }

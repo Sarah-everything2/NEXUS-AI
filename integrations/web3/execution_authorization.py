@@ -23,7 +23,7 @@ class ExecutionAuthorizationError(PermissionError):
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ExecutionAuthorizationError(f"Required policy unavailable: {path.name}") from exc
     if not isinstance(value, dict):
@@ -53,7 +53,7 @@ def authorize_transaction(
     slippage_bps: int,
     simulation_passed: bool,
     chain_id_verified: bool,
-    emergency_stop_active: bool = False,
+    emergency_stop_active: bool | None = None,
 ) -> dict[str, Any]:
     """Return a minimal authorization receipt or fail closed.
 
@@ -69,6 +69,10 @@ def authorize_transaction(
         raise ExecutionAuthorizationError("Invalid slippage")
     if not isinstance(simulation_passed, bool) or not isinstance(chain_id_verified, bool):
         raise ExecutionAuthorizationError("Verification flags must be boolean")
+    if type(emergency_stop_active) is not bool:
+        raise ExecutionAuthorizationError(
+            "An explicit Boolean emergency-stop state is required"
+        )
 
     autonomy = _read_json(_POLICY_PATH)
     if autonomy.get("safety", {}).get("automatic_financial_actions") is not True:
