@@ -77,5 +77,69 @@ class ExecutionAuthorizationTests(unittest.TestCase):
             )
 
 
+    def test_repository_policy_keeps_automatic_financial_actions_disabled(self):
+        policy = json.loads(
+            gate._POLICY_PATH.read_text(encoding="utf-8-sig")
+        )
+        self.assertIs(
+            policy.get("safety", {}).get("automatic_financial_actions"),
+            False,
+        )
+
+    def test_disabled_financial_actions_are_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy_path = root / "autonomy.json"
+            auth_path = root / "auth.json"
+
+            policy_path.write_text(json.dumps({
+                "safety": {
+                    "automatic_financial_actions": False,
+                    "preserve_emergency_stop": True,
+                    "require_emergency_stop_check": True,
+                }
+            }), encoding="utf-8")
+
+            auth_path.write_text(json.dumps({
+                "enabled": True,
+                "emergency_stop": False,
+                "authorizations": [{
+                    "enabled": True,
+                    "wallet_id": "w1",
+                    "chain": "ethereum",
+                    "asset": "ETH",
+                    "venue": "dex",
+                }],
+                "limits": {
+                    "max_position_notional_usd": "100",
+                    "max_total_exposure_usd": "100",
+                    "max_daily_loss_usd": "10",
+                    "max_slippage_bps": 100,
+                    "require_simulation": True,
+                    "require_verified_chain_id": True,
+                },
+            }), encoding="utf-8")
+
+            with patch.object(gate, "_POLICY_PATH", policy_path), \
+                 patch.object(gate, "_AUTH_PATH", auth_path):
+                with self.assertRaisesRegex(
+                    gate.ExecutionAuthorizationError,
+                    "Automatic financial actions are disabled",
+                ):
+                    gate.authorize_transaction(
+                        wallet_id="w1",
+                        chain="ethereum",
+                        asset="ETH",
+                        venue="dex",
+                        notional_usd="10",
+                        daily_loss_usd="0",
+                        total_exposure_usd="0",
+                        slippage_bps=10,
+                        simulation_passed=True,
+                        chain_id_verified=True,
+                        emergency_stop_active=False,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
