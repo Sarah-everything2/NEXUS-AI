@@ -32,6 +32,7 @@ DIVISIONS = {
     "airdrop": "integrations.airdrop",
     "security": "integrations.security",
     "mining": "integrations.mining",
+    "self_improvement": "integrations.self_improvement",
 }
 
 DENIED_ACTIONS = {
@@ -666,6 +667,110 @@ def notification_workflow():
 
 
 
+
+
+def self_improvement_workflow():
+    """
+    Run NEXUS reliability intelligence inside the shared CORE cycle.
+
+    Observes existing health evidence and proposes corrections.
+    Never edits production code or authorizes protected actions.
+    """
+    from integrations.self_improvement.engine import SelfImprovementEngine
+
+    engine = SelfImprovementEngine(
+        report_dir=ROOT / "reports" / "self_improvement"
+    )
+
+    result = engine.run()
+
+    if not isinstance(result, dict) or result.get("status") != "success":
+        raise RuntimeError("Self-improvement health assessment failed.")
+
+    health_path = ROOT / "reports" / "intelligence" / "division_health.json"
+    health_document = read_json(health_path, {})
+
+    if not isinstance(health_document, dict):
+        health_document = {}
+
+    previous_divisions = health_document.get("divisions", {})
+    if not isinstance(previous_divisions, dict):
+        previous_divisions = {}
+
+    existing_proposals = read_json(engine.proposals_file, [])
+    if not isinstance(existing_proposals, list):
+        existing_proposals = []
+
+    findings = []
+    proposals_created = 0
+
+    for name, item in previous_divisions.items():
+        if not isinstance(item, dict):
+            continue
+
+        status = item.get("status", "UNKNOWN")
+
+        if status not in {"FAILED", "DEGRADED"}:
+            continue
+
+        finding_key = f"{name}:{status}"
+        findings.append(finding_key)
+
+        already_proposed = any(
+            isinstance(proposal, dict)
+            and isinstance(proposal.get("evidence"), dict)
+            and proposal["evidence"].get("finding_key") == finding_key
+            and proposal.get("status") in {"awaiting_review", "blocked"}
+            for proposal in existing_proposals
+        )
+
+        if already_proposed:
+            continue
+
+        evidence = {
+            "finding_key": finding_key,
+            "division": name,
+            "observed_status": status,
+            "source": "nexus_core_division_health",
+            "observed_at": health_document.get("timestamp"),
+            "health_evidence": item,
+        }
+
+        engine.record_event(
+            category="core_division_health",
+            severity="error",
+            message=f"NEXUS CORE observed degraded division: {name}",
+            metadata=evidence,
+        )
+
+        proposal = engine.propose(
+            title=f"Investigate NEXUS division: {name}",
+            description=(
+                f"NEXUS CORE previously reported {name} as {status}. "
+                "Review the persistent evidence, prepare a corrective "
+                "change, and validate it in isolation before release."
+            ),
+            action="code_change",
+            evidence=evidence,
+        )
+
+        existing_proposals.append(proposal)
+        proposals_created += 1
+
+    return {
+        "status": "MONITORING" if findings else "HEALTHY",
+        "workflow": "nexus_self_improvement_reliability",
+        "health_assessment": result.get("health", {}),
+        "previous_cycle_findings": findings,
+        "proposals_created": proposals_created,
+        "requires_human_approval": True,
+        "automatic_production_changes": False,
+        "financial_execution": False,
+        "wallet_signing": False,
+        "live_mt5_execution": False,
+    }
+
+
 # Central registry connecting each division to its existing workflow.
 SAFE_WORKFLOWS = {
     "trading": trading_workflow,
@@ -678,6 +783,7 @@ SAFE_WORKFLOWS = {
     "airdrop": airdrop_workflow,
     "security": security_workflow,
     "mining": mining_workflow,
+    "self_improvement": self_improvement_workflow,
 }
 
 def inspect_divisions():
