@@ -1,0 +1,18 @@
+﻿{
+    "version":  1,
+    "enabled":  false,
+    "emergency_stop":  true,
+    "authorizations":  [
+
+                       ],
+    "limits":  {
+                   "max_position_notional_usd":  "0",
+                   "max_total_exposure_usd":  "0",
+                   "max_daily_loss_usd":  "0",
+                   "max_slippage_bps":  100,
+                   "require_simulation":  true,
+                   "require_verified_chain_id":  true,
+                   "disarm_on_any_check_failure":  true
+               },
+    "note":  "Deny-by-default. Add explicit wallet/chain/asset/venue authorization and independently reviewed limits before live use."
+}

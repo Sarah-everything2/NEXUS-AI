@@ -82,22 +82,154 @@ def call_async(function):
     )
 
 def trading_workflow():
-    from integrations.trading_intelligence.engine import analyze_market_setup
-    from integrations.trading_intelligence.crypto_sentinel import analyze_launch
+    """Run existing NEXUS market and meme-coin intelligence read-only."""
+
+    from integrations.trading_intelligence.engine import (
+        analyze_market_setup,
+    )
+    from integrations.trading_intelligence.crypto_sentinel import (
+        analyze_launch,
+    )
+    from integrations.web3.client import token_market
+    from integrations.web3.provider_registry import get_provider_status
+
+    config = load_config()
+    divisions = config.get("divisions", {})
+
+    if not isinstance(divisions, dict):
+        divisions = {}
+
+    settings = divisions.get("trading", {})
+
+    if not isinstance(settings, dict):
+        settings = {}
+
+    tokens = settings.get("tokens", [])
+    launch_datasets = settings.get("launch_datasets", [])
+
+    if not isinstance(tokens, list):
+        raise RuntimeError("Trading tokens configuration must be a list.")
+
+    if not isinstance(launch_datasets, list):
+        raise RuntimeError("Launch datasets configuration must be a list.")
+
+    market_results = []
+    launch_results = []
+    failures = []
+
+    # Existing market-data adapter: DexScreener through Web3 client.
+    for item in tokens[:50]:
+        if not isinstance(item, dict):
+            failures.append("Invalid token configuration.")
+            continue
+
+        chain = item.get("chain")
+        address = item.get("address")
+
+        if not isinstance(chain, str) or not isinstance(address, str):
+            failures.append("Token requires chain and address.")
+            continue
+
+        try:
+            market = token_market(chain, address)
+
+            pair_results = []
+
+            for pair in market.get("pairs", [])[:10]:
+                evidence = pair.get("market_evidence")
+
+                if not isinstance(evidence, dict):
+                    continue
+
+                if evidence.get("freshness") != "FRESH":
+                    continue
+
+                analysis = analyze_market_setup(evidence)
+
+                pair_results.append({
+                    "pair_address": pair.get("pair_address"),
+                    "dex": pair.get("dex"),
+                    "market_assessment": analysis.get(
+                        "market_assessment"
+                    ),
+                    "unified_signal_evidence": analysis.get(
+                        "unified_signal_evidence"
+                    ),
+                    "status": analysis.get("status"),
+                    "execution": False,
+                })
+
+            market_results.append({
+                "chain": chain,
+                "token_address": address,
+                "source": market.get("source"),
+                "pairs_found": market.get("pairs_found", 0),
+                "analyzed_pairs": len(pair_results),
+                "analyses": pair_results,
+                "status": (
+                    "ANALYZED"
+                    if pair_results
+                    else "NO_FRESH_MARKET_EVIDENCE"
+                ),
+                "execution": False,
+            })
+
+        except Exception as exc:
+            failures.append({
+                "chain": chain,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    # Existing Crypto Sentinel: no fabricated launch evidence.
+    for dataset in launch_datasets[:50]:
+        if not isinstance(dataset, dict):
+            failures.append("Invalid meme-coin launch dataset.")
+            continue
+
+        try:
+            launch_results.append(analyze_launch(dataset))
+        except Exception as exc:
+            failures.append({
+                "division": "meme_coin",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    analyzed_markets = sum(
+        item["analyzed_pairs"] for item in market_results
+    )
+
+    if failures:
+        status = "DEGRADED"
+    elif analyzed_markets or launch_results:
+        status = "MONITORING"
+    else:
+        status = "NEEDS_INPUT"
 
     return {
-        "status": "NEEDS_INPUT",
-        "workflow": "trading_and_meme_coin_analysis",
-        "entrypoints": [
-            "analyze_market_setup",
-            "analyze_launch",
-        ],
+        "status": status,
+        "workflow": "unified_trading_and_meme_coin_intelligence",
+        "market_provider": "DexScreener",
+        "provider_configuration": get_provider_status(),
+        "market_tokens_configured": len(tokens),
+        "market_tokens_processed": len(market_results),
+        "market_pairs_analyzed": analyzed_markets,
+        "market_results": market_results,
+        "meme_coin_datasets_processed": len(launch_results),
+        "meme_coin_results": launch_results,
+        "failures": failures,
         "market_analysis_available": callable(analyze_market_setup),
         "meme_coin_analysis_available": callable(analyze_launch),
+        "financial_execution": False,
+        "wallet_signing": False,
+        "trade_instruction": False,
         "execution": False,
-        "message": "Existing engines connected; a validated market observation or launch dataset is required.",
+        "message": (
+            "Existing market adapters and intelligence engines are "
+            "connected. Configure divisions.trading.tokens and "
+            "divisions.trading.launch_datasets to supply genuine "
+            "market and launch evidence."
+        ),
     }
-
 def nft_workflow():
     from integrations.nft_intelligence.opensea import (
         OpenSeaAdapter,
@@ -187,32 +319,84 @@ def football_workflow():
         calculate_elo_ratings,
         validate_matches,
     )
+    from integrations.nexus_intelligence.public_data import run_football_cycle
 
-    return {
-        "status": "NEEDS_INPUT",
-        "workflow": "football_prediction_and_elo",
+    result = run_football_cycle()
+
+    result.update({
         "prediction_available": callable(predict_match),
         "evaluation_available": callable(evaluate_predictions),
         "elo_available": callable(calculate_elo_ratings),
         "validation_available": callable(validate_matches),
-        "message": "Existing prediction and Elo engines are connected; validated match data is required.",
         "betting_execution": False,
-    }
+    })
+
+    return result
+
 
 def aviator_workflow():
+    from pathlib import Path
+
     from integrations.aviator_intelligence.engine import analyze_multipliers
-    from integrations.aviator_intelligence.history_analysis import analyze_platform_history
+    from integrations.aviator_intelligence.history_analysis import (
+        analyze_platform_history,
+    )
     from integrations.aviator_intelligence.data_sources import load_history
 
-    return {
-        "status": "NEEDS_INPUT",
-        "workflow": "aviator_history_analysis",
+    config = load_config()
+    division_config = config.get("divisions", {}).get("aviator", {})
+
+    if not isinstance(division_config, dict):
+        division_config = {}
+
+    history_file = division_config.get("history_file")
+    platform = division_config.get("platform", "sportybet")
+
+    availability = {
         "analysis_available": callable(analyze_multipliers),
         "history_analysis_available": callable(analyze_platform_history),
         "history_loader_available": callable(load_history),
-        "message": "Existing statistical engines are connected; a validated history file is required.",
         "betting_execution": False,
     }
+
+    if not history_file:
+        return {
+            "status": "NEEDS_INPUT",
+            "workflow": "aviator_history_analysis",
+            **availability,
+            "message": (
+                "Aviator engines are connected. Configure "
+                "divisions.aviator.history_file with a validated "
+                "CSV or JSON history file to run analysis."
+            ),
+        }
+
+    root = ROOT.resolve()
+    history_path = (root / history_file).resolve()
+
+    if not history_path.is_relative_to(root):
+        raise RuntimeError(
+            "Aviator history file must be inside the NEXUS project."
+        )
+
+    if not history_path.is_file():
+        return {
+            "status": "NEEDS_INPUT",
+            "workflow": "aviator_history_analysis",
+            **availability,
+            "configured_history_file": str(history_file),
+            "message": "Configured Aviator history file does not exist.",
+        }
+
+    from integrations.nexus_intelligence.public_data import run_aviator_cycle
+
+    result = run_aviator_cycle(
+        history_file=str(history_path),
+        platform=platform,
+    )
+    result.update(availability)
+    return result
+
 
 def web3_workflow():
     from integrations.web3.tools import web3_status, web3_chain_health
