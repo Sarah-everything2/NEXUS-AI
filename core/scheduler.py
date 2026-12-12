@@ -313,6 +313,32 @@ def schedule_nexus_intelligence(interval_seconds=300):
     )
 
 
+async def _run_notification_dispatch():
+    """Dispatch one bounded notification batch through the existing worker."""
+    try:
+        from integrations.notifications.dispatcher import dispatch_once
+        return await asyncio.to_thread(dispatch_once, limit=20)
+    except Exception as exc:
+        print("[NOTIFICATION DISPATCH]", type(exc).__name__)
+        return {"status": "ERROR", "error": type(exc).__name__}
+
+
+def schedule_notification_dispatch(interval_seconds=10):
+    """Use the canonical scheduler; prevent overlapping dispatch cycles."""
+    if scheduler.get_job("nexus_notification_dispatch"):
+        return
+
+    scheduler.add_job(
+        _run_notification_dispatch,
+        "interval",
+        seconds=max(5, min(300, int(interval_seconds))),
+        id="nexus_notification_dispatch",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+
+
 def start_scheduler():
     initialize()
 
@@ -324,6 +350,7 @@ def start_scheduler():
     schedule_video_publisher()
     schedule_video_publication_monitor()
     schedule_nexus_intelligence()
+    schedule_notification_dispatch()
 
     with sqlite3.connect(DB_PATH) as connection:
         rows = connection.execute("""

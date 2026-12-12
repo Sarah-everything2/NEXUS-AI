@@ -1,5 +1,21 @@
 ﻿"""Crypto Sentinel analysis engine. No trading or transaction execution."""
+import math
+
 from integrations.external_hub import emit_event
+
+
+def _validated_percentage(value):
+    """Normalize a percentage and reject booleans and non-finite values."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or not 0 <= number <= 100:
+        return None
+    return number
+
 
 def analyze_launch(data):
     if not isinstance(data, dict):
@@ -20,19 +36,22 @@ def analyze_launch(data):
            "passed": all(rug_checks.values())}
 
     bundle_checks = {
-        "top_holder_concentration_pct": data.get("top_holder_concentration_pct"),
-        "bundled_supply_pct": data.get("bundled_supply_pct"),
-        "sniper_supply_pct": data.get("sniper_supply_pct")
+        "top_holder_concentration_pct": _validated_percentage(
+            data.get("top_holder_concentration_pct")
+        ),
+        "bundled_supply_pct": _validated_percentage(
+            data.get("bundled_supply_pct")
+        ),
+        "sniper_supply_pct": _validated_percentage(
+            data.get("sniper_supply_pct")
+        ),
     }
-    try:
-        bundle_passed = all(
-            value is not None and 0 <= float(value) <= 100
-            for value in bundle_checks.values()
-        ) and float(bundle_checks["top_holder_concentration_pct"]) <= 20 \
-          and float(bundle_checks["bundled_supply_pct"]) <= 15 \
-          and float(bundle_checks["sniper_supply_pct"]) <= 10
-    except (ValueError, TypeError):
-        bundle_passed = False
+    bundle_passed = (
+        all(value is not None for value in bundle_checks.values())
+        and bundle_checks["top_holder_concentration_pct"] <= 20
+        and bundle_checks["bundled_supply_pct"] <= 15
+        and bundle_checks["sniper_supply_pct"] <= 10
+    )
     bundle = {"role": "Bundle", "checks": bundle_checks,
               "passed": bundle_passed}
 
